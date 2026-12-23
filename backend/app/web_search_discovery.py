@@ -573,9 +573,13 @@ class ExaProvider:
             "numResults": EXA_MAX_RESULTS_PER_SEARCH,
             "contents": {"highlights": {"maxCharacters": 1200}},
             "excludeDomains": sorted(EXCLUDED_DOMAINS),
-            "startPublishedDate": f"{start_date}T00:00:00.000Z",
-            "endPublishedDate": f"{end_date}T23:59:59.999Z",
         }
+        # Empty dates skip the publication-date filter, which Exa applies by excluding undated
+        # pages; evergreen course and guide pages often have no published date.
+        if start_date:
+            body["startPublishedDate"] = f"{start_date}T00:00:00.000Z"
+        if end_date:
+            body["endPublishedDate"] = f"{end_date}T23:59:59.999Z"
         if include_domains:
             body["includeDomains"] = list(include_domains)
         if country and country in country_codes:

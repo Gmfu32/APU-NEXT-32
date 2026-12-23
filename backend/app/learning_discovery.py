@@ -32,9 +32,14 @@ CITY_CONFIG: dict[str, tuple[str, str, int]] = {
 # Event listing platforms and local tech/talent bodies. The domain-restricted search runs
 # first; an open search is the fallback when it returns nothing usable.
 EVENT_DOMAINS: tuple[str, ...] = (
-    "eventbrite.com", "eventbrite.sg", "eventbrite.com.my", "eventbrite.ae", "meetup.com", "lu.ma",
+    "eventbrite.com", "eventbrite.sg", "eventbrite.com.my", "eventbrite.ae", "meetup.com", "lu.ma", "luma.com",
     "gdg.community.dev", "community.aws", "aws.amazon.com", "events.microsoft.com", "developers.google.com",
 )
+# Most students are at Asia Pacific University (APU), so a dedicated APU search runs first and
+# APU events are listed first. GDG on Campus APU posts its events on gdg.community.dev.
+APU_EVENT_DOMAINS: tuple[str, ...] = ("apu.edu.my", "new.apu.edu.my", "gdg.community.dev", "lu.ma", "luma.com", "meetup.com")
+APU_PATTERN = re.compile(r"\basia pacific university\b|\bapu\b|apu\.edu\.my", re.IGNORECASE)
+
 CITY_EVENT_DOMAINS: dict[str, tuple[str, ...]] = {
     "Kuala Lumpur": ("mdec.my", "talentcorp.com.my", "cradle.com.my", "digitalnewsasia.com", "mydigital.gov.my"),
     "Singapore": ("sginnovate.com", "imda.gov.sg", "tech.gov.sg", "sgtech.org.sg", "myskillsfuture.gov.sg"),
@@ -47,6 +52,16 @@ COURSE_DOMAINS: tuple[str, ...] = (
 )
 
 EVENT_WINDOW_DAYS = 120
+MIN_USABLE_BEFORE_FALLBACK = 4
+
+JOB_BOARD_HOSTS = ("jobstreet", "indeed.", "glassdoor.", "jobsdb", "bayt.com", "naukrigulf", "monster.", "hiredly", "mycareersfuture")
+LISTING_SEGMENTS = {"search", "find", "discover", "explore", "browse", "category", "categories", "tag", "tags", "topics", "results"}
+LISTING_TITLE = re.compile(
+    r"^(upcoming\s+)?(tech\s+|it\s+|ai\s+)?(events|meetups|conferences|workshops)\s+(in|near)\b"
+    r"|\b(top|best)\s+\d+\b.*\b(events|meetups|conferences|courses|hackathons)\b"
+    r"|\b\d+\s+(best|top)\b.*\b(events|meetups|conferences|courses|hackathons)\b",
+    re.IGNORECASE,
+)
 MAX_ITEMS_PER_TRACK = 8
 MAX_KEPT_PER_TRACK = 4
 
@@ -70,6 +85,7 @@ class EventDecision(BaseModel):
     sentence: str = Field(default="", max_length=320)
     eventType: str = ""
     cityMatch: bool = False
+    atApuCampus: bool = False
     eventDate: str = ""
     eventEndDate: str = ""
     startTime: str = ""
@@ -144,6 +160,44 @@ def _http_url(value: str) -> str:
     return value if urlparse(value).scheme in {"http", "https"} else ""
 
 
+def prefilter_reason(url: str, title: str, kind: str) -> str | None:
+    """Cheap URL and title rules applied before Gemini sees a page.
+
+    kind is "events", "courses", or "guides". Returns why the page is rejected, or None.
+    """
+    parsed = urlparse(url)
+    host = parsed.netloc.lower().removeprefix("www.")
+    path = parsed.path.lower()
+    segments = [segment for segment in path.split("/") if segment]
+    query = parsed.query.lower()
+    if web_search_discovery.is_excluded_domain(host) or host in {"t.me", "telegram.me"}:
+        return "Social media or messaging page, not a resource page."
+    if host.endswith("linkedin.com") and segments[:1] in (["in"], ["posts"], ["company"], ["jobs"], ["feed"]):
+        return "LinkedIn profile, post, or job page, not a resource page."
+    if any(marker in host for marker in JOB_BOARD_HOSTS) and any(part in {"job", "jobs", "viewjob", "job-detail", "vacancy"} for part in segments):
+        return "Job advert, not a learning resource."
+    if re.search(r"(?:^|[?&])(q|query|keyword|keywords|search)=", query) or LISTING_SEGMENTS.intersection(segments):
+        return "Search or listing page rather than one specific resource."
+    if LISTING_TITLE.search(title or ""):
+        return "Round-up or listing page rather than one specific resource."
+    if kind == "guides" and path.endswith(".pdf") and (host.endswith("github.io") or re.search(r"(resume|cv)[^/]*\.pdf$", path)):
+        return "Someone's own CV file, not a guide or template site."
+    if kind == "events":
+        if host.endswith("meetup.com") and "events" not in segments:
+            return "Meetup group page, not a specific event."
+        if host.endswith("eventbrite.com") or ".eventbrite." in f".{host}":
+            if segments[:1] in (["d"], ["b"], ["o"]):
+                return "Eventbrite listing or organiser page, not a specific event."
+        if host == "dev.events" and (segments[:1] == ["meetups"] or (len(segments) > 1 and segments[1] in {"as", "eu", "na", "sa", "af", "oc"})):
+            return "Event directory page, not a specific event."
+    if kind == "courses":
+        if host.endswith("edx.org") and segments[:1] == ["learn"] and len(segments) < 3:
+            return "edX topic listing, not a specific course."
+        if host.endswith("coursera.org") and segments[:1] in (["courses"], ["browse"]):
+            return "Coursera catalogue page, not a specific course."
+    return None
+
+
 def event_rejection(decision: EventDecision, track: str, today: date) -> str | None:
     """Return why an event candidate must not be shown to staff, or None when it may be."""
     if not decision.relevant:
@@ -168,18 +222,27 @@ def event_rejection(decision: EventDecision, track: str, today: date) -> str | N
     return None
 
 
-def _source_records(provider: SearchProvider, found: list[dict[str, Any]], track: str, raw_results: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
+def _usable_results(found: list[dict[str, Any]], track: str, kind: str, raw_results: list[dict[str, Any]], filtered_out: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
     usable = []
     for item in found:
         url = str(item.get("url") or "")
         if not _http_url(url):
             continue
-        raw_results.append({"title": str(item.get("title") or "")[:240], "url": url, "snippet": str(item.get("snippet") or "")[:600], "publishedDate": item.get("published_date"), "track": track})
+        title = str(item.get("title") or "")[:240]
+        raw_results.append({"title": title, "url": url, "snippet": str(item.get("snippet") or "")[:600], "publishedDate": item.get("published_date"), "track": track})
         canonical = web_search_discovery._normalise_url(url)
         if canonical in seen:
             continue
         seen.add(canonical)
+        reason = prefilter_reason(url, title, kind)
+        if reason:
+            filtered_out.append({"title": title, "url": url, "track": track, "reason": reason})
+            continue
         usable.append(item)
+    return usable
+
+
+def _source_records(provider: SearchProvider, usable: list[dict[str, Any]]) -> list[dict[str, Any]]:
     usable = usable[:MAX_ITEMS_PER_TRACK]
     if not usable:
         return []
@@ -206,7 +269,7 @@ def _event_schema() -> dict[str, Any]:
         "properties": {"items": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "index": {"type": "INTEGER"}, "relevant": {"type": "BOOLEAN"}, "reason": text, "sentence": text,
             "eventType": {"type": "STRING", "enum": list(EVENT_TYPES) + ["unknown"]},
-            "cityMatch": {"type": "BOOLEAN"}, "eventDate": text, "eventEndDate": text,
+            "cityMatch": {"type": "BOOLEAN"}, "atApuCampus": {"type": "BOOLEAN"}, "eventDate": text, "eventEndDate": text,
             "startTime": text, "endTime": text, "venueName": text, "address": text, "organizer": text,
             "skills": {"type": "ARRAY", "items": text},
         }, "required": ["index", "relevant", "reason", "sentence", "eventType", "cityMatch", "eventDate"]}}},
@@ -240,13 +303,18 @@ def discover_events(
     today = city_today(location, now)
     month = today.strftime("%B %Y")
     topic = re.sub(r"\s+", " ", topic).strip()
+    # No publication-date filter: event and course pages are often undated, and Exa drops
+    # undated pages when one is set. The month in the query biases towards current events;
+    # the event date Gemini reads from the page is then checked strictly below.
     tracks = (
-        ("city_events", f"{programme} {topic} student tech event meetup workshop hackathon career fair in {location} {country} {month}",
-         EVENT_DOMAINS + CITY_EVENT_DOMAINS[location], 90, country),
-        ("online_live", f"{programme} {topic} free live online webinar workshop for students and interns {month}",
-         EVENT_DOMAINS, 60, None),
+        ("apu_events", f"upcoming Asia Pacific University APU {programme} {topic} talk workshop hackathon or career event for students, {month}",
+         APU_EVENT_DOMAINS, "malaysia"),
+        ("city_events", f"upcoming {programme} {topic} tech meetup workshop hackathon or career fair in {location}, {country} open to university students, {month}",
+         EVENT_DOMAINS + CITY_EVENT_DOMAINS[location], country.lower()),
+        ("online_live", f"upcoming free live online {programme} {topic} webinar or virtual workshop for university students, {month}",
+         EVENT_DOMAINS, None),
         ("courses", f"{programme} {topic} beginner friendly online course with certificate for university students",
-         COURSE_DOMAINS, 1095, None),
+         COURSE_DOMAINS, None),
     )
     queries: list[dict[str, Any]] = []
     attempts: list[dict[str, Any]] = []
@@ -256,25 +324,31 @@ def discover_events(
     results: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    for track, query, domains, days_back, search_country in tracks:
-        start_date = (today - timedelta(days=days_back)).isoformat()
+    for track, query, domains, search_country in tracks:
+        query = re.sub(r"\s+", " ", query).strip()
+        kind = "courses" if track == "courses" else "events"
         try:
             found: list[dict[str, Any]] = []
-            for attempt_domains in ((domains, None) if track != "courses" else (domains,)):
+            usable: list[dict[str, Any]] = []
+            for attempt_domains in ((domains, None) if track in {"city_events", "online_live"} else (domains,)):
                 queries.append({"track": track, "query": query, "domainRestricted": bool(attempt_domains)})
-                found = provider.search(query, include_domains=attempt_domains, start_date=start_date, end_date=today.isoformat(), country=search_country.lower() if search_country else None)
-                if found:
+                batch = provider.search(query, include_domains=attempt_domains, start_date="", end_date="", country=search_country)
+                found.extend(batch)
+                usable.extend(_usable_results(batch, track, kind, raw_results, filtered_out, seen))
+                if len(usable) >= MIN_USABLE_BEFORE_FALLBACK:
                     break
-            records = _source_records(provider, found, track, raw_results, seen)
+            records = _source_records(provider, usable)
             if not records:
                 attempts.append({"track": track, "rawCount": len(found), "keptCount": 0})
                 continue
             prompt = (
                 f"You label web pages for a university Career Centre. Programme={programme}; selected city={location}, {country}; "
                 f"today={today.isoformat()}; search track={track}. For each page decide whether it is a real, specific event or course "
-                f"that a {programme} student could attend or take. Listing pages, past-event recaps, job ads, and paid bootcamps sold as "
-                "jobs are not relevant. eventType: city_in_person for a physical event, online_live for a scheduled online session, "
+                f"that a {programme} university student could attend or take. Not relevant: listing or directory pages, group pages with "
+                "no specific event, past-event recaps or news reports, job ads, paid bootcamps sold as jobs, events only for one "
+                "university's own students or staff, and events for school children. eventType: city_in_person for a physical event, online_live for a scheduled online session, "
                 "online_self_paced for a course taken any time. cityMatch is true only when a physical event is in the selected city. "
+                "atApuCampus is true only when the page says the event takes place on the Asia Pacific University (APU) campus. "
                 "Copy dates as YYYY-MM-DD and times as 24-hour HH:MM only when the page states them; otherwise leave them empty. "
                 "Never guess a date, venue, or organizer. Write one factual student-facing sentence under 30 words and up to 5 short skill tags. "
                 "Use only the supplied title and page text, and return each index exactly once.\n\n"
@@ -302,11 +376,14 @@ def discover_events(
             assert decision is not None
             kept += 1
             online = decision.eventType != "city_in_person"
+            at_apu = not online and decision.atApuCampus and location == "Kuala Lumpur"
+            is_apu = at_apu or bool(APU_PATTERN.search(f"{record['title']} {record['url']} {decision.organizer} {record['text'][:600]}"))
             start = _iso_date(decision.eventDate)
             end = _iso_date(decision.eventEndDate)
             results.append({
                 "track": track,
                 "reason": decision.reason,
+                "apuEvent": is_apu,
                 "publishedAt": record["publishedAt"],
                 "title": record["title"],
                 "category": "events",
@@ -320,7 +397,8 @@ def discover_events(
                 "programmes": [programme],
                 "locations": [location],
                 "skills": _clean_tags(decision.skills),
-                "eventType": decision.eventType,
+                # An APU campus event needs a venue type and room; staff add them in the review form.
+                "eventType": "apu_in_person" if at_apu else decision.eventType,
                 "eventCity": "" if online else location,
                 "venueType": "",
                 "eventDate": start.isoformat() if start and decision.eventType != "online_self_paced" else "",
@@ -328,9 +406,9 @@ def discover_events(
                 "startTime": _clock(decision.startTime),
                 "endTime": _clock(decision.endTime),
                 "timezone": zone,
-                "venueName": "" if online else decision.venueName.strip(),
+                "venueName": "" if online or at_apu else decision.venueName.strip(),
                 "building": "",
-                "room": "",
+                "room": decision.venueName.strip()[:160] if at_apu else "",
                 "address": "" if online else decision.address.strip(),
                 "onlineUrl": record["url"] if online else "",
                 "organizer": decision.organizer.strip(),
@@ -339,7 +417,7 @@ def discover_events(
             })
         attempts.append({"track": track, "rawCount": len(found), "keptCount": kept})
 
-    results.sort(key=lambda item: (item["eventType"] == "online_self_paced", item["eventDate"] or "9999"))
+    results.sort(key=lambda item: (not item["apuEvent"], item["eventType"] == "online_self_paced", item["eventDate"] or "9999"))
     return {"queries": queries, "attempts": attempts, "rawResults": raw_results, "filteredOut": filtered_out, "errors": errors, "results": results}
 
 
@@ -356,12 +434,11 @@ def discover_guides(
     country, _, _ = CITY_CONFIG[location]
     today = city_today(location, now)
     topic = re.sub(r"\s+", " ", topic).strip()
-    tracks = (
+    tracks = (  # no date filter: good guides and template sites are often undated
         ("cv", "guides", f"{programme} student internship CV resume template builder and writing guide for employers in {country} {topic} ATS"),
         ("interview", "guides", f"{programme} internship interview preparation technical coding and behavioural STAR questions {country} {topic}"),
         ("skills", "skills", f"most in-demand {programme} skills employers in {country} want from graduates and interns {today.year} {topic}"),
     )
-    start_date = (today - timedelta(days=730)).isoformat()
     queries: list[dict[str, Any]] = []
     attempts: list[dict[str, Any]] = []
     raw_results: list[dict[str, Any]] = []
@@ -374,8 +451,8 @@ def discover_guides(
         query = re.sub(r"\s+", " ", query).strip()
         queries.append({"track": focus, "query": query})
         try:
-            found = provider.search(query, include_domains=None, start_date=start_date, end_date=today.isoformat(), country=country.lower())
-            records = _source_records(provider, found, focus, raw_results, seen)
+            found = provider.search(query, include_domains=None, start_date="", end_date="", country=country.lower())
+            records = _source_records(provider, _usable_results(found, focus, "guides", raw_results, filtered_out, seen))
             if not records:
                 attempts.append({"track": focus, "rawCount": len(found), "keptCount": 0})
                 continue
@@ -387,7 +464,7 @@ def discover_guides(
             prompt = (
                 f"You select guidance for a university Career Centre. Programme={programme}; city={location}, {country}. "
                 f"Keep a page only when its main subject is {focus_text}, it fits {programme} students, and it gives concrete steps. "
-                "Job ads, course sales pages, listing pages, and thin SEO lists are not relevant. countrySpecific is true when the page "
+                "Not relevant: job ads, someone's own CV or portfolio, course sales pages, listing pages, forum threads, and thin SEO lists. A free template or builder site is relevant for CV. countrySpecific is true when the page "
                 f"addresses employers or hiring norms in {country}. For interview pages, add the skill tag 'Technical interview' or 'Behavioural interview' when the page is mainly about one of them. Write one factual student-facing sentence under 30 words saying what "
                 "the student will learn, and up to 5 short skill tags. Use only the supplied title and page text; return each index exactly once.\n\n"
                 + json.dumps([{"index": index, "title": item["title"], "url": item["url"], "text": item["text"][:1500]} for index, item in enumerate(records)], ensure_ascii=False)

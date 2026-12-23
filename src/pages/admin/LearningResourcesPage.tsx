@@ -70,6 +70,7 @@ type DiscoveryCandidate = Omit<Resource, 'id' | 'status' | 'createdAt' | 'update
   reason: string;
   publishedAt?: string | null;
   countrySpecific?: boolean;
+  apuEvent?: boolean;
 };
 type YouTubeCandidate = {
   videoId: string;
@@ -104,13 +105,13 @@ const EMPTY_RESOURCE: Omit<Resource, 'id' | 'status' | 'createdAt' | 'updatedAt'
 };
 
 const TRACK_LABELS: Record<string, string> = {
-  city_events: 'In the city', online_live: 'Online live', courses: 'Self-paced course',
+  apu_events: 'APU', city_events: 'In the city', online_live: 'Online live', courses: 'Self-paced course',
   cv: 'CV writing', interview: 'Interview prep', skills: 'In-demand skills',
 };
 const DISCOVERY_COPY: Record<DiscoveryKind, { title: string; description: string; button: string; empty: string }> = {
   events: {
     title: 'Find upcoming events & courses',
-    description: 'Searches for in-person events in the chosen city, online live sessions, and self-paced courses for the programme. Past events and pages without a clear date are left out.',
+    description: 'Searches APU events first, then in-person events in the chosen city, online live sessions, and self-paced courses for the programme. Past events, listing pages, and pages without a clear date are left out.',
     button: 'Search events & courses',
     empty: 'No upcoming events or courses were found. Try another topic or add one manually.',
   },
@@ -177,7 +178,7 @@ function DiscoveryPanel({ kind, onUse, onCreate }: { kind: DiscoveryKind; onUse:
     {results.length > 0 && <div className="mt-4 grid gap-3 lg:grid-cols-2">{results.map((candidate) => <article key={candidate.sourceUrl} className="flex gap-3 rounded-xl border border-slate-200 bg-white p-3">
       {candidate.imageUrl ? <img src={candidate.imageUrl} alt="" className="h-24 w-36 shrink-0 rounded-lg bg-slate-100 object-cover"/> : <div className="grid h-24 w-36 shrink-0 place-items-center rounded-lg bg-slate-100 text-xs text-slate-400">No image</div>}
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap gap-1.5"><span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{TRACK_LABELS[candidate.track] || candidate.track}</span>{candidate.countrySpecific && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Local</span>}</div>
+        <div className="flex flex-wrap gap-1.5"><span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{TRACK_LABELS[candidate.track] || candidate.track}</span>{candidate.apuEvent && candidate.track !== 'apu_events' && <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">APU</span>}{candidate.eventType === 'apu_in_person' && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">On campus · add venue type and room</span>}{candidate.countrySpecific && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Local</span>}</div>
         <h3 className="mt-1.5 line-clamp-2 text-sm font-bold text-slate-900">{candidate.title}</h3>
         <p className="mt-1 text-xs text-slate-500">{candidate.sourceName}{kind === 'events' && eventWhen(candidate) ? ` · ${eventWhen(candidate)}` : ''}{candidate.eventType === 'city_in_person' && (candidate.venueName || candidate.address) ? ` · ${candidate.venueName || candidate.address}` : ''}</p>
         <p className="mt-2 line-clamp-3 text-xs leading-5 text-slate-700">{candidate.description || 'Review the original source and add a summary.'}</p>
@@ -447,7 +448,7 @@ export const LearningResourcesPage: React.FC = () => {
   };
 
   const useDiscoveryCandidate = (candidate: DiscoveryCandidate) => {
-    const { track: _track, reason: _reason, publishedAt: _publishedAt, countrySpecific: _countrySpecific, ...resource } = candidate;
+    const { track: _track, reason: _reason, publishedAt: _publishedAt, countrySpecific: _countrySpecific, apuEvent: _apuEvent, ...resource } = candidate;
     setEditingId(null);
     setForm({ ...EMPTY_RESOURCE, ...resource });
     document.getElementById('resource-editor')?.scrollIntoView({ behavior: 'smooth' });

@@ -104,6 +104,123 @@ class EventDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(found["queries"]), 1)
 
 
+class ApuAndCityTests(unittest.TestCase):
+    def test_apu_campus_event_is_mapped_and_listed_first(self):
+        provider = FakeProvider({
+            "Asia Pacific University": [page("https://gdg.community.dev/events/details/google-gdg-on-campus-asia-pacific-university-presents-build-with-ai/", "Build with AI at APU")],
+            "meetup workshop": [page("https://www.meetup.com/javascript-malaysia/events/310491351", "JavaScript Malaysia meetup")],
+        })
+
+        def gemini(prompt, schema):
+            if "search track=apu_events" in prompt:
+                return {"items": [{"index": 0, "relevant": True, "reason": "APU GDG", "sentence": "Build an AI app with GDG on Campus APU.", "eventType": "city_in_person", "cityMatch": True, "atApuCampus": True, "eventDate": "2027-01-20", "venueName": "Auditorium 3", "organizer": "GDG on Campus APU"}]}
+            if "search track=city_events" in prompt:
+                return {"items": [{"index": 0, "relevant": True, "reason": "JS meetup", "sentence": "Meet JavaScript developers.", "eventType": "city_in_person", "cityMatch": True, "eventDate": "2027-01-08", "venueName": "Common Ground", "address": "Bukit Bintang"}]}
+            return {"items": []}
+
+        found = learning.discover_events(provider, gemini, programme="Software Engineering", location="Kuala Lumpur", now=NOW)
+        first, second = found["results"]
+        self.assertEqual(first["title"], "Build with AI at APU")
+        self.assertTrue(first["apuEvent"])
+        self.assertEqual(first["eventType"], "apu_in_person")
+        self.assertEqual(first["room"], "Auditorium 3")
+        self.assertEqual(first["eventCity"], "Kuala Lumpur")
+        self.assertFalse(second["apuEvent"])
+
+    def test_apu_campus_flag_is_ignored_outside_kuala_lumpur(self):
+        provider = FakeProvider({"Asia Pacific University": [page("https://lu.ma/apu-talk", "APU AI talk")]})
+
+        def gemini(prompt, schema):
+            if "search track=apu_events" in prompt:
+                return {"items": [{"index": 0, "relevant": True, "reason": "APU", "sentence": "Talk.", "eventType": "city_in_person", "cityMatch": False, "atApuCampus": True, "eventDate": "2027-01-20"}]}
+            return {"items": []}
+
+        found = learning.discover_events(provider, gemini, programme="Artificial Intelligence", location="Singapore", now=NOW)
+        self.assertEqual(found["results"], [])
+        self.assertIn("not in the selected city", found["filteredOut"][0]["reason"])
+
+    def test_every_city_and_programme_searches_its_own_country(self):
+        cases = (
+            ("Kuala Lumpur", "Software Engineering", "malaysia", "mdec.my"),
+            ("Singapore", "Artificial Intelligence", "singapore", "sginnovate.com"),
+            ("Dubai", "Data Science/Analytics", "united arab emirates", "in5.ae"),
+            ("Riyadh", "Information Technology", "saudi arabia", "tuwaiq.edu.sa"),
+        )
+        for location, programme, country, local_domain in cases:
+            with self.subTest(location=location):
+                events = FakeProvider({})
+                learning.discover_events(events, lambda prompt, schema: {"items": []}, programme=programme, location=location, now=NOW)
+                city = [call for call in events.calls if f"in {location}" in call["query"]]
+                self.assertEqual(city[0]["country"], country)
+                self.assertIn(local_domain, city[0]["domains"])
+                self.assertIn(programme, city[0]["query"])
+                guides = FakeProvider({})
+                learning.discover_guides(guides, lambda prompt, schema: {"items": []}, programme=programme, location=location, now=NOW)
+                self.assertEqual(len(guides.calls), 3)
+                for call in guides.calls:
+                    self.assertEqual(call["country"], country)
+                    self.assertIn(programme, call["query"])
+                    self.assertEqual(call["start"], "")
+
+
+class PrefilterTests(unittest.TestCase):
+    """URL shapes taken from real search results for KL software engineering and Singapore AI."""
+
+    def test_rejects_listing_group_social_and_personal_cv_pages(self):
+        rejected = (
+            ("https://dev.events/meetups/AS/MY/Kuala_Lumpur/tech", "dev.events", "events"),
+            ("https://www.meetup.com/junior-developers-malaysia/join", "Junior Developers Malaysia", "events"),
+            ("https://www.meetup.com/Junior-Developers-Malaysia", "Junior Developers Malaysia", "events"),
+            ("https://www.eventbrite.sg/d/singapore--singapore/ai/", "AI events in Singapore", "events"),
+            ("https://sg.linkedin.com/in/someone", "Last week, I supported", "events"),
+            ("https://t.me/s/hackathonsinsg/262", "t.me", "events"),
+            ("https://lu.ma/discover", "Discover events", "events"),
+            ("https://example.com/blog", "Top 10 tech events in Kuala Lumpur 2027", "events"),
+            ("https://www.edx.org/learn/artificial-intelligence", "Artificial intelligence courses", "courses"),
+            ("https://www.coursera.org/courses?query=machine%20learning", "ML courses", "courses"),
+            ("https://imy1l.github.io/YousSite/Resume.pdf", "imy1l.github.io", "guides"),
+            ("https://example.com/files/john-cv.pdf", "John CV", "guides"),
+            ("https://my.jobstreet.com/job/12345678", "Software Engineer Intern", "guides"),
+        )
+        for url, title, kind in rejected:
+            with self.subTest(url=url):
+                self.assertIsNotNone(learning.prefilter_reason(url, title, kind))
+
+    def test_keeps_specific_event_course_and_guide_pages(self):
+        kept = (
+            ("https://www.meetup.com/javascript-malaysia/events/310491351", "JavaScript Malaysia meetup", "events"),
+            ("https://luma.com/mwk111mg", "The Polkadot APAC Hackathon Meetup Tour: Kuala Lumpur", "events"),
+            ("https://gdg.community.dev/events/details/google-gdg-on-campus-asia-pacific-university-presents-intro-to-web-development/", "Introduction to Web Development & APIs", "events"),
+            ("https://www.sginnovate.com/event/aaai26-build-good-student-hackathon", "AAAI26 Build Good student hackathon", "events"),
+            ("https://www.coursera.org/learn/machine-learning", "Machine Learning", "courses"),
+            ("https://www.edx.org/learn/computer-science/harvard-university-cs50s-introduction-to-computer-science", "CS50", "courses"),
+            ("https://my.jobstreet.com/career-advice/article/ats-format-resume-template-tips", "ATS format resume: Template and tips", "guides"),
+            ("https://www.coursera.org/in/articles/software-engineer-resume", "Software Engineer Resume: Examples, Tips, and More", "guides"),
+            ("https://medium.com/theumhack/intern-resume-guide-db405b7452ea", "Intern resume guide", "guides"),
+        )
+        for url, title, kind in kept:
+            with self.subTest(url=url):
+                self.assertIsNone(learning.prefilter_reason(url, title, kind))
+
+    def test_listing_pages_never_reach_gemini(self):
+        provider = FakeProvider({"meetup workshop": [
+            page("https://dev.events/meetups/AS/MY/Kuala_Lumpur/tech", "dev.events"),
+            page("https://www.meetup.com/javascript-malaysia/events/310491351", "JavaScript Malaysia meetup"),
+        ]})
+        prompts = []
+
+        def gemini(prompt, schema):
+            prompts.append(prompt)
+            return {"items": []}
+
+        found = learning.discover_events(provider, gemini, programme="Software Engineering", location="Kuala Lumpur", now=NOW)
+        city_prompt = next(prompt for prompt in prompts if "search track=city_events" in prompt)
+        self.assertIn("javascript-malaysia", city_prompt)
+        self.assertNotIn("dev.events", city_prompt)
+        self.assertTrue(all(call["start"] == "" for call in provider.calls))
+        self.assertIn("directory", next(item["reason"] for item in found["filteredOut"] if "dev.events" in item["url"]))
+
+
 class GuideDiscoveryTests(unittest.TestCase):
     def test_maps_tracks_to_categories_and_ranks_country_specific_first(self):
         provider = FakeProvider({
