@@ -357,8 +357,8 @@ def discover_guides(
     today = city_today(location, now)
     topic = re.sub(r"\s+", " ", topic).strip()
     tracks = (
-        ("cv", "guides", f"how to write a {programme} internship CV resume for employers in {country} {topic} tips format ATS"),
-        ("interview", "guides", f"{programme} internship interview preparation questions technical and behavioural {country} {topic}"),
+        ("cv", "guides", f"{programme} student internship CV resume template builder and writing guide for employers in {country} {topic} ATS"),
+        ("interview", "guides", f"{programme} internship interview preparation technical coding and behavioural STAR questions {country} {topic}"),
         ("skills", "skills", f"most in-demand {programme} skills employers in {country} want from graduates and interns {today.year} {topic}"),
     )
     start_date = (today - timedelta(days=730)).isoformat()
@@ -380,15 +380,15 @@ def discover_guides(
                 attempts.append({"track": focus, "rawCount": len(found), "keptCount": 0})
                 continue
             focus_text = {
-                "cv": "practical advice on writing a CV or resume for an internship application",
-                "interview": "practical advice on preparing for internship or graduate interviews, technical or behavioural",
+                "cv": "a CV or resume for an internship application: a practical writing guide, or a free template or builder site students use",
+                "interview": "preparing for internship or graduate interviews, technical or behavioural, with practice questions or a practice site",
                 "skills": "evidence of which skills employers want, with advice on how a student can build them",
             }[focus]
             prompt = (
                 f"You select guidance for a university Career Centre. Programme={programme}; city={location}, {country}. "
                 f"Keep a page only when its main subject is {focus_text}, it fits {programme} students, and it gives concrete steps. "
                 "Job ads, course sales pages, listing pages, and thin SEO lists are not relevant. countrySpecific is true when the page "
-                f"addresses employers or hiring norms in {country}. Write one factual student-facing sentence under 30 words saying what "
+                f"addresses employers or hiring norms in {country}. For interview pages, add the skill tag 'Technical interview' or 'Behavioural interview' when the page is mainly about one of them. Write one factual student-facing sentence under 30 words saying what "
                 "the student will learn, and up to 5 short skill tags. Use only the supplied title and page text; return each index exactly once.\n\n"
                 + json.dumps([{"index": index, "title": item["title"], "url": item["url"], "text": item["text"][:1500]} for index, item in enumerate(records)], ensure_ascii=False)
             )
