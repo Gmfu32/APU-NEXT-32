@@ -31,6 +31,7 @@ from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, cr
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
+from . import learning_discovery
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
@@ -2868,6 +2869,7 @@ LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai")
 LEARNING_CATEGORIES = ("videos", "news", "events", "guides", "skills")
 LEARNING_EVENT_TYPES = ("apu_in_person", "city_in_person", "online_live", "online_self_paced")
 LEARNING_APU_VENUE_TYPES = ("auditorium", "classroom", "computer_lab", "other")
+LEARNING_FOCUSES = ("", "cv", "interview", "skills")
 
 
 def _clean_learning_resource(resource: dict[str, Any]) -> dict[str, Any]:
@@ -2916,7 +2918,14 @@ def _clean_learning_resource(resource: dict[str, Any]) -> dict[str, Any]:
         "organizer": str(resource.get("organizer") or "").strip()[:200],
         "registrationUrl": str(resource.get("registrationUrl") or "").strip()[:2048],
         "evergreen": bool(resource.get("evergreen", False)),
+        "focus": str(resource.get("focus") or "").strip(),
     }
+    if cleaned["focus"] not in LEARNING_FOCUSES:
+        raise HTTPException(422, "Choose CV, interview, or skills as the guide focus")
+    if category not in {"guides", "skills"}:
+        cleaned["focus"] = ""
+    elif category == "skills":
+        cleaned["focus"] = "skills"
     for key in ("sourceUrl", "onlineUrl", "registrationUrl"):
         value = cleaned[key]
         if value and urlparse(value).scheme not in {"http", "https"}:
@@ -3312,6 +3321,59 @@ def discover_news_learning_resources(
     }
 
 
+def _run_learning_discovery(kind: str, payload: "NewsResourceSearchPayload", account: Account) -> dict[str, Any]:
+    if payload.programme not in LEARNING_PROGRAMMES:
+        raise HTTPException(422, "Choose one of the supported programmes")
+    if payload.location not in LEARNING_LOCATIONS:
+        raise HTTPException(422, "Choose one of the supported locations")
+    started = datetime.now(timezone.utc)
+    discover = learning_discovery.discover_events if kind == "events" else learning_discovery.discover_guides
+    found = discover(
+        web_search_discovery.ExaProvider(),
+        web_search_discovery._gemini_json,
+        programme=payload.programme,
+        location=payload.location,
+        topic=payload.topic,
+        now=started,
+    )
+    run_id = f"learn-{kind}-{uuid.uuid4().hex[:24]}"
+    with Session(engine) as db:
+        db.add(LearningResourceDiscoveryRun(
+            id=run_id, actor_id=account.id, programme=payload.programme, location=payload.location,
+            topic=re.sub(r"\s+", " ", payload.topic).strip(),
+            queries=[{**item, "kind": kind} for item in found["queries"]],
+            category_attempts=found["attempts"], raw_results=found["rawResults"],
+            filtered_out=found["filteredOut"], results=found["results"], errors=found["errors"],
+            started_at=started.replace(tzinfo=None), completed_at=datetime.utcnow(),
+        ))
+        db.commit()
+    return {
+        "runId": run_id, "provider": "Exa", "programme": payload.programme, "location": payload.location,
+        "searchesUsed": len(found["queries"]), "results": found["results"],
+        "filteredCount": len(found["filteredOut"]),
+        "errors": found["errors"],
+        "error": found["errors"][0] if found["errors"] and not found["results"] else None,
+    }
+
+
+@app.post("/api/v1/admin/learning-resources/discover/events")
+def discover_event_learning_resources(
+    payload: NewsResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Find upcoming city events, online live sessions, and self-paced courses for staff review."""
+    return _run_learning_discovery("events", payload, account)
+
+
+@app.post("/api/v1/admin/learning-resources/discover/guides")
+def discover_guide_learning_resources(
+    payload: NewsResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Find CV, interview, and in-demand-skills guidance for staff review."""
+    return _run_learning_discovery("guides", payload, account)
+
+
 @app.get("/api/v1/admin/learning-resources/discovery-runs")
 def recent_learning_resource_discovery_runs(
     limit: int = Query(default=2, ge=1, le=20),
@@ -3439,9 +3501,11 @@ def student_learning_resources(account: Account = Depends(require_role("student"
             .where(LearningResource.status == "Published")
             .order_by(LearningResource.updated_at.desc())
         ).all()
+        # Dated events drop off the student feed after their last day; staff still see them.
         return [
             {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), **item.data}
             for item in items
+            if not learning_discovery.event_has_ended(item.data)
         ]
 
 
