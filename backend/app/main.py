@@ -32,6 +32,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
 from . import learning_discovery
+from . import career_support
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
@@ -186,6 +187,37 @@ class CareerRequest(Base):
     uploaded_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     uploaded_file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class CareerSupportSlot(Base):
+    __tablename__ = "career_support_slots"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    staff_id: Mapped[str] = mapped_column(String(80), index=True)
+    service: Mapped[str] = mapped_column(String(30), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    mode: Mapped[str] = mapped_column(String(20), default="In person")
+    location: Mapped[str] = mapped_column(String(300), default="")
+    capacity: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class CareerSupportBooking(Base):
+    __tablename__ = "career_support_bookings"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    provider: Mapped[str] = mapped_column(String(20), index=True)
+    requester_id: Mapped[str] = mapped_column(String(80), index=True)
+    recipient_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    staff_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    slot_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class LearningResource(Base):
@@ -366,6 +398,35 @@ class ResponsePayload(BaseModel):
 
 class CareerRequestEmailPayload(BaseModel):
     action: str = Field(pattern="^(event_interest|mock_interview|cv_review)$")
+
+
+class CareerSupportSlotPayload(BaseModel):
+    service: str = Field(pattern="^(cv_review|mock_interview|both)$")
+    starts_at: str = Field(alias="startsAt")
+    duration_minutes: int = Field(default=30, alias="durationMinutes", ge=15, le=120)
+    mode: str = Field(default="In person", pattern="^(In person|Online)$")
+    location: str = Field(default="", max_length=300)
+    capacity: int = Field(default=1, ge=1, le=10)
+    repeat_weeks: int = Field(default=0, alias="repeatWeeks", ge=0, le=8)
+
+
+class CareerSupportBookingPayload(BaseModel):
+    kind: str = Field(pattern="^(cv_review|mock_interview)$")
+    provider: str = Field(default="staff", pattern="^(staff|peer)$")
+    slot_id: str | None = Field(default=None, alias="slotId")
+    join_queue: bool = Field(default=False, alias="joinQueue")
+    availability: str = Field(default="", max_length=300)
+    peer_id: str | None = Field(default=None, alias="peerId")
+    proposed_time: str | None = Field(default=None, alias="proposedTime")
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class CareerSupportActionPayload(BaseModel):
+    action: str = Field(pattern="^(accept|reschedule|reject|cancel|complete)$")
+    slot_id: str | None = Field(default=None, alias="slotId")
+    proposed_time: str | None = Field(default=None, alias="proposedTime")
+    note: str = Field(default="", max_length=500)
+    feedback: str = Field(default="", max_length=3000)
 
 
 class AuthPayload(BaseModel):
@@ -1825,6 +1886,339 @@ def email_career_request(
         request.data = {**request.data, "emailStatus": "sent", "emailAction": payload.action, "emailSentAt": datetime.utcnow().isoformat()}
         db.commit()
         return {"status": "sent", "requestId": request_id, "recipient": student_email}
+
+
+# ---------------------------------------------------------------------------
+# Career Support: staff time slots, the staff booking queue and peer requests
+# ---------------------------------------------------------------------------
+
+
+def _student_summary(db: Session, account_id: str | None) -> dict[str, Any] | None:
+    if not account_id:
+        return None
+    account = db.get(Account, account_id)
+    if not account:
+        return None
+    student = db.get(Student, account_id)
+    profile = student.data if student else {}
+    locations = profile.get("preferredLocations") or []
+    return {
+        "id": account.id,
+        "name": account.name,
+        "email": account.email,
+        "programme": str(profile.get("degree") or ""),
+        "location": str(locations[0]) if locations else "",
+        "initials": "".join(part[0] for part in account.name.split()[:2]).upper(),
+    }
+
+
+def _slot_taken_count(db: Session, slot_id: str, exclude_booking_id: str | None = None) -> int:
+    query = select(func.count()).select_from(CareerSupportBooking).where(
+        CareerSupportBooking.slot_id == slot_id,
+        CareerSupportBooking.status.in_(career_support.SLOT_HOLDING_STATUSES),
+    )
+    if exclude_booking_id:
+        query = query.where(CareerSupportBooking.id != exclude_booking_id)
+    return int(db.scalar(query) or 0)
+
+
+def _slot_result(db: Session, slot: CareerSupportSlot) -> dict[str, Any]:
+    staff = db.get(Account, slot.staff_id)
+    taken = _slot_taken_count(db, slot.id)
+    return {
+        "id": slot.id,
+        "service": slot.service,
+        "startsAt": career_support.iso_utc(slot.starts_at),
+        "durationMinutes": slot.duration_minutes,
+        "mode": slot.mode,
+        "location": slot.location,
+        "capacity": slot.capacity,
+        "booked": taken,
+        "remaining": max(slot.capacity - taken, 0),
+        "status": slot.status,
+        "staffName": staff.name if staff else "Career Centre",
+    }
+
+
+def _usable_slot(db: Session, slot_id: str, service: str, exclude_booking_id: str | None = None) -> CareerSupportSlot:
+    slot = db.get(CareerSupportSlot, slot_id)
+    if not slot or slot.status != "open" or not career_support.slot_matches_service(slot.service, service):
+        raise HTTPException(404, "That time slot is no longer available")
+    if slot.starts_at <= career_support.utc_now():
+        raise HTTPException(409, "That time slot has already started")
+    if _slot_taken_count(db, slot.id, exclude_booking_id) >= slot.capacity:
+        raise HTTPException(409, "That time slot was just taken. Choose another or join the queue")
+    return slot
+
+
+def _booking_viewer_side(booking: CareerSupportBooking, account: Account) -> str:
+    if account.role == "admin" and booking.provider == "staff":
+        return "staff"
+    if account.id == booking.requester_id:
+        return "requester"
+    if booking.provider == "peer" and account.id == booking.recipient_id:
+        return "recipient"
+    raise HTTPException(403, "This request belongs to someone else")
+
+
+def _booking_result(db: Session, booking: CareerSupportBooking, viewer_side: str) -> dict[str, Any]:
+    data = booking.data or {}
+    slot = db.get(CareerSupportSlot, booking.slot_id) if booking.slot_id else None
+    staff = db.get(Account, booking.staff_id) if booking.staff_id else None
+    requester = data.get("requester") or _student_summary(db, booking.requester_id) or {}
+    recipient = _student_summary(db, booking.recipient_id) if booking.provider == "peer" else None
+    if recipient and booking.status not in ("accepted", "completed"):
+        recipient.pop("email", None)
+    cv_visible = bool(data.get("cvFileName")) and (viewer_side in ("requester", "staff") or bool(data.get("details", {}).get("shareCv")))
+    return {
+        "id": booking.id,
+        "kind": booking.kind,
+        "provider": booking.provider,
+        "status": booking.status,
+        "awaiting": data.get("awaiting", ""),
+        "scheduledAt": career_support.iso_utc(booking.scheduled_at),
+        "durationMinutes": slot.duration_minutes if slot else int(data.get("durationMinutes") or 45),
+        "mode": slot.mode if slot else data.get("mode", ""),
+        "location": slot.location if slot else data.get("location", ""),
+        "slotId": booking.slot_id,
+        "availability": data.get("availability", ""),
+        "details": data.get("details", {}),
+        "requester": requester,
+        "recipient": recipient,
+        "staffName": staff.name if staff else (_slot_result(db, slot)["staffName"] if slot else ""),
+        "cvFileName": data.get("cvFileName") if cv_visible else None,
+        "feedback": data.get("feedback", ""),
+        "history": booking.history or [],
+        "createdAt": career_support.iso_utc(booking.created_at),
+        "updatedAt": career_support.iso_utc(booking.updated_at),
+        "viewerSide": viewer_side,
+        "actions": career_support.available_actions(booking.status, str(data.get("awaiting") or ""), booking.provider, viewer_side),
+    }
+
+
+@app.get("/api/v1/career-support/slots")
+def list_open_support_slots(service: str = Query("cv_review", pattern="^(cv_review|mock_interview)$"), account: Account = Depends(require_role("student"))) -> list[dict[str, Any]]:
+    now = career_support.utc_now()
+    with Session(engine) as db:
+        slots = db.scalars(
+            select(CareerSupportSlot)
+            .where(CareerSupportSlot.status == "open", CareerSupportSlot.starts_at > now, CareerSupportSlot.service.in_((service, "both")))
+            .order_by(CareerSupportSlot.starts_at)
+            .limit(200)
+        ).all()
+        return [result for slot in slots if (result := _slot_result(db, slot))["remaining"] > 0]
+
+
+@app.get("/api/v1/career-support/peers")
+def search_support_peers(q: str = Query("", max_length=80), account: Account = Depends(require_role("student"))) -> list[dict[str, Any]]:
+    term = " ".join(q.split())
+    with Session(engine) as db:
+        query = select(Account).where(Account.role == "student", Account.id != account.id)
+        if term:
+            query = query.where(func.lower(Account.name).contains(term.lower()))
+        rows = db.scalars(query.order_by(Account.name).limit(8)).all()
+        peers = []
+        for row in rows:
+            summary = _student_summary(db, row.id) or {}
+            summary.pop("email", None)
+            student = db.get(Student, row.id)
+            summary["skills"] = [str(skill) for skill in (student.data.get("skills") or [])[:3]] if student else []
+            peers.append(summary)
+        return peers
+
+
+@app.post("/api/v1/career-support/bookings", status_code=201)
+def create_support_booking(payload: CareerSupportBookingPayload, account: Account = Depends(require_role("student"))) -> dict[str, Any]:
+    try:
+        details = career_support.validate_request_details(payload.kind, payload.details)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if payload.kind == "cv_review" and payload.provider != "staff":
+        raise HTTPException(422, "CV reviews are done by the Career Centre")
+    now = career_support.utc_now()
+    with Session(engine) as db:
+        student = db.get(Student, account.id)
+        has_cv = bool(student and student.cv_file_path and Path(student.cv_file_path).is_file())
+        if payload.kind == "cv_review" and not has_cv:
+            raise HTTPException(422, "Upload your CV in My Profile first")
+        requester = _student_summary(db, account.id)
+        open_same_query = select(func.count()).select_from(CareerSupportBooking).where(
+            CareerSupportBooking.requester_id == account.id,
+            CareerSupportBooking.kind == payload.kind,
+            CareerSupportBooking.provider == payload.provider,
+            CareerSupportBooking.status.in_(career_support.OPEN_STATUSES),
+        )
+        if payload.provider == "peer":
+            open_same_query = open_same_query.where(CareerSupportBooking.recipient_id == payload.peer_id)
+        open_same = int(db.scalar(open_same_query) or 0)
+        if open_same >= (1 if payload.provider == "peer" else 2):
+            raise HTTPException(409, "You already have an open request like this one. You can find it in My Requests")
+        data: dict[str, Any] = {
+            "details": details,
+            "requester": requester,
+            "cvFileName": student.cv_file_name if has_cv and (payload.kind == "cv_review" or details.get("shareCv")) else None,
+            "availability": payload.availability.strip(),
+        }
+        booking = CareerSupportBooking(id=str(uuid.uuid4()), kind=payload.kind, provider=payload.provider, requester_id=account.id, data=data, created_at=now, updated_at=now)
+        if payload.provider == "staff":
+            if payload.slot_id:
+                slot = _usable_slot(db, payload.slot_id, payload.kind)
+                booking.slot_id, booking.scheduled_at, booking.staff_id = slot.id, slot.starts_at, slot.staff_id
+                booking.status = "pending"
+                data["awaiting"] = "staff"
+                booking.history = [career_support.history_entry("pending", account.name, "", now, slot.starts_at)]
+            elif payload.join_queue:
+                if not payload.availability.strip():
+                    raise HTTPException(422, "Tell the Career Centre when you are usually free")
+                booking.status = "queued"
+                data["awaiting"] = "staff"
+                booking.history = [career_support.history_entry("queued", account.name, "", now)]
+            else:
+                raise HTTPException(422, "Choose a time slot or join the queue")
+        else:
+            peer = db.get(Account, payload.peer_id or "")
+            if not peer or peer.role != "student" or peer.id == account.id:
+                raise HTTPException(422, "Choose another registered student")
+            try:
+                proposed = career_support.parse_client_time(payload.proposed_time)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if proposed <= now:
+                raise HTTPException(422, "Propose a time in the future")
+            booking.recipient_id, booking.scheduled_at = peer.id, proposed
+            booking.status = "pending"
+            data["awaiting"] = "recipient"
+            data["durationMinutes"] = 45
+            booking.history = [career_support.history_entry("pending", account.name, "", now, proposed)]
+        booking.data = data
+        db.add(booking)
+        db.commit()
+        db.refresh(booking)
+        return _booking_result(db, booking, "requester")
+
+
+@app.get("/api/v1/career-support/bookings")
+def list_support_bookings(account: Account = Depends(require_role("student"))) -> dict[str, list[dict[str, Any]]]:
+    with Session(engine) as db:
+        sent = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.requester_id == account.id).order_by(CareerSupportBooking.created_at.desc())).all()
+        received = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.provider == "peer", CareerSupportBooking.recipient_id == account.id).order_by(CareerSupportBooking.created_at.desc())).all()
+        return {
+            "sent": [_booking_result(db, item, "requester") for item in sent],
+            "received": [_booking_result(db, item, "recipient") for item in received],
+        }
+
+
+def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account, staff_route: bool) -> dict[str, Any]:
+    with Session(engine) as db:
+        booking = db.get(CareerSupportBooking, booking_id)
+        if not booking:
+            raise HTTPException(404, "Request not found")
+        side = _booking_viewer_side(booking, account)
+        if staff_route != (side == "staff"):
+            raise HTTPException(403, "Use the matching page for this request")
+        new_time: datetime | None = None
+        if payload.slot_id and side == "staff" and payload.action in ("accept", "reschedule"):
+            slot = _usable_slot(db, payload.slot_id, booking.kind, exclude_booking_id=booking.id)
+            booking.slot_id, booking.staff_id, new_time = slot.id, slot.staff_id, slot.starts_at
+        elif payload.proposed_time and payload.action in ("accept", "reschedule"):
+            try:
+                new_time = career_support.parse_client_time(payload.proposed_time)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if side == "staff" and new_time != booking.scheduled_at:
+                booking.slot_id = None
+        if side == "staff" and payload.action == "accept" and booking.status == "pending" and booking.slot_id and new_time is None:
+            _usable_slot(db, booking.slot_id, booking.kind, exclude_booking_id=booking.id)
+        try:
+            career_support.apply_transition(booking, side, payload.action, actor_name=account.name, new_time=new_time, note=payload.note, feedback=payload.feedback)
+        except career_support.TransitionError as error:
+            raise HTTPException(409, str(error)) from error
+        if side == "staff" and not booking.staff_id:
+            booking.staff_id = account.id
+        booking.updated_at = career_support.utc_now()
+        db.commit()
+        db.refresh(booking)
+        return _booking_result(db, booking, side)
+
+
+@app.post("/api/v1/career-support/bookings/{booking_id}/actions")
+def act_on_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("student"))) -> dict[str, Any]:
+    return _act_on_booking(booking_id, payload, account, staff_route=False)
+
+
+@app.get("/api/v1/career-support/bookings/{booking_id}/cv")
+def download_support_booking_cv(booking_id: str, account: Account = Depends(require_role("student", "admin"))) -> FileResponse:
+    with Session(engine) as db:
+        booking = db.get(CareerSupportBooking, booking_id)
+        if not booking:
+            raise HTTPException(404, "Request not found")
+        side = _booking_viewer_side(booking, account)
+        details = (booking.data or {}).get("details", {})
+        if side == "recipient" and not details.get("shareCv"):
+            raise HTTPException(403, "The student did not share their CV")
+        student = db.get(Student, booking.requester_id)
+        if not (booking.data or {}).get("cvFileName") or not student or not student.cv_file_path or not Path(student.cv_file_path).is_file():
+            raise HTTPException(404, "The CV is no longer on the student's profile")
+        path = Path(student.cv_file_path)
+        return FileResponse(path, filename=student.cv_file_name or path.name)
+
+
+@app.get("/api/v1/admin/career-support/slots")
+def list_staff_support_slots(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    since = career_support.utc_now() - timedelta(days=1)
+    with Session(engine) as db:
+        slots = db.scalars(select(CareerSupportSlot).where(CareerSupportSlot.status == "open", CareerSupportSlot.starts_at > since).order_by(CareerSupportSlot.starts_at).limit(500)).all()
+        return [_slot_result(db, slot) for slot in slots]
+
+
+@app.post("/api/v1/admin/career-support/slots", status_code=201)
+def create_staff_support_slots(payload: CareerSupportSlotPayload, account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    try:
+        first = career_support.parse_client_time(payload.starts_at)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if first <= career_support.utc_now():
+        raise HTTPException(422, "Choose a time in the future")
+    location = " ".join(payload.location.split())
+    if not location:
+        raise HTTPException(422, "Add a room or a meeting link")
+    created = []
+    with Session(engine) as db:
+        for week in range(payload.repeat_weeks + 1):
+            slot = CareerSupportSlot(id=str(uuid.uuid4()), staff_id=account.id, service=payload.service, starts_at=first + timedelta(weeks=week), duration_minutes=payload.duration_minutes, mode=payload.mode, location=location, capacity=payload.capacity, status="open")
+            db.add(slot)
+            created.append(slot)
+        db.commit()
+        return [_slot_result(db, slot) for slot in created]
+
+
+@app.delete("/api/v1/admin/career-support/slots/{slot_id}")
+def remove_staff_support_slot(slot_id: str, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    with Session(engine) as db:
+        slot = db.get(CareerSupportSlot, slot_id)
+        if not slot or slot.status != "open":
+            raise HTTPException(404, "Time slot not found")
+        slot.status = "removed"
+        moved = 0
+        for booking in db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.slot_id == slot_id, CareerSupportBooking.status.in_(career_support.SLOT_HOLDING_STATUSES))).all():
+            booking.status, booking.slot_id, booking.scheduled_at = "queued", None, None
+            booking.data = {**(booking.data or {}), "awaiting": "staff"}
+            booking.history = [*(booking.history or []), career_support.history_entry("queued", account.name, "The Career Centre removed this time slot, so the request is back in the queue")]
+            moved += 1
+        db.commit()
+        return {"removed": slot_id, "requestsMovedToQueue": moved}
+
+
+@app.get("/api/v1/admin/career-support/bookings")
+def list_staff_support_bookings(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        rows = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.provider == "staff").order_by(CareerSupportBooking.created_at.desc()).limit(500)).all()
+        return [_booking_result(db, row, "staff") for row in rows]
+
+
+@app.post("/api/v1/admin/career-support/bookings/{booking_id}/actions")
+def act_on_staff_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    return _act_on_booking(booking_id, payload, account, staff_route=True)
 
 
 @app.get("/api/v1/opportunities")

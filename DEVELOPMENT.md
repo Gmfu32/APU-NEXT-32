@@ -39,9 +39,17 @@ Sign-up creates an account in the database. Passwords are salted and hashed on t
 
 Matching is deterministic NLP-style keyword matching: it normalizes common skill aliases and compares listing requirements to profile skills, interests, projects, work experience, and bio. Programme, location, and placement dates contribute to the score and reasons without silently rejecting a listing just because one field was left blank. A score is a relevance signal, not a probability of being hired. Each listing is checked again when a profile or listing changes; multiple students may match one listing.
 
+## Career Support bookings
+
+Career Centre staff open time slots on the **Requests** page (Schedule tab): service (CV review, mock interview, or either), date, start, length, in person or online, room or link, number of students, and an optional weekly repeat. Students book from **Career Guidance → Career Support** in four steps. A CV review uses the CV saved on the student's profile; a mock interview can be with staff or with another registered student found by name search. Name, email, programme and location come from the profile. Students say whether it is for a real interview (company and role) or practice, and pick the interview type: behavioural, technical, situational or case. When no staff slot suits them they join the queue with the times they are usually free.
+
+Staff see every staff booking in the **Booking queue** tab and can confirm, offer another time or slot, decline, or mark it done with written feedback. A peer request goes to the other student's **My Requests → Received** tab, where they can accept, decline or propose another time; the sender then accepts the new time or cancels. Each request keeps a timeline (sent, new time proposed, confirmed, done). Removing a slot puts its bookings back in the queue. Slots and bookings live in `career_support_slots` and `career_support_bookings` (migration `0014`; the API also creates the tables on startup). Times are stored in UTC and shown in the browser's time zone. No emails are sent for these yet.
+
+`python scripts/seed_career_support_demo.py` (from `backend`) adds demo slots for the next 8 weekdays and three demo students to search for; add `--student you@example.com` for a demo request in your Received tab, and `--remove` to delete every demo record (their ids start with `demo-`).
+
 ## Career Guide requests
 
-The student Learn page and Career Centre Requests page are intentionally blank in the current frontend. The request API, stored records, and uploaded files remain in the backend; request forms and staff review controls are not currently exposed in the UI. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.
+The older Career Guide request API (`/career-guidance/requests`) and its stored records remain in the backend but are not used by the Career Support pages. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.
 
 ## APU NEXT AI assistant
 
