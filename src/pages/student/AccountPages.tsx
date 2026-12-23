@@ -6,16 +6,10 @@ import { API_CONFIG } from '../../services/apiClient';
 export const SettingsPage: React.FC = () => {
   const { user, showToast, setShowAuthModal } = useApp();
 
-  const [darkTheme, setDarkTheme] = useState(() => localStorage.getItem('apu-next-theme') === 'dark');
   const [matchAlerts, setMatchAlerts] = useState(true);
   const [deadlineReminders, setDeadlineReminders] = useState(true);
   const [alumniVisibility, setAlumniVisibility] = useState(true);
   const [employerRecruiterSearch, setEmployerRecruiterSearch] = useState(true);
-
-  React.useEffect(() => {
-    document.body.classList.toggle('dark-theme', darkTheme);
-    localStorage.setItem('apu-next-theme', darkTheme ? 'dark' : 'light');
-  }, [darkTheme]);
 
   return (
     <div className="max-w-4xl space-y-6">
@@ -59,13 +53,6 @@ export const SettingsPage: React.FC = () => {
       </section>
 
       {/* Notification & Privacy Toggles */}
-      <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-        <h2 className="text-base font-bold text-slate-900">Appearance</h2>
-        <div className="flex items-center justify-between gap-4">
-          <div><p className="text-sm font-bold text-slate-900">Black theme</p><p className="mt-1 text-xs text-slate-500">Use a darker interface for evening study and reduced glare.</p></div>
-          <button type="button" role="switch" aria-checked={darkTheme} onClick={() => setDarkTheme(current => !current)} className={`w-11 h-6 rounded-full p-0.5 ${darkTheme ? 'bg-blue-600' : 'bg-slate-300'}`}><span className={`block h-5 w-5 rounded-full bg-white transition-transform ${darkTheme ? 'translate-x-5' : ''}`} /></button>
-        </div>
-      </section>
       <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
         <h2 className="text-base font-bold text-slate-900">Notifications & Profile Privacy</h2>
 

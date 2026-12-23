@@ -1,23 +1,22 @@
 # APU NEXT
 
-APU NEXT is a career workspace for students, Career Centre staff, and employers. The frontend is built with React, TypeScript, Vite, and Tailwind. The API is FastAPI with SQLAlchemy and Alembic, and it stores persistent records in SQLite locally or PostgreSQL (including Supabase-hosted PostgreSQL).
+**APU NEXT is a work-in-progress career support platform for students, Career Centre staff, and employers.** It brings internship discovery, career resources, student support requests, and opportunity matching into one place.
 
-## Run locally
+## The problem
 
-1. Start the FastAPI API and database using the steps in [DEVELOPMENT.md](DEVELOPMENT.md).
-2. In a second terminal, run `npm install` and `npm run dev` from the project root.
-3. Open the Vite URL and create an account. Career Centre staff accounts require the backend invite code.
+Career guidance and internship information can be scattered across different services and websites. Students need a clearer way to find relevant opportunities and support, while Career Centre staff need tools to review resources and manage requests.
 
-## What is connected
+## Technology
 
-- Account sign-up and sign-in with server-side password hashing.
-- Student profile create/update and persisted match responses.
-- Approved Career Centre listings and automatic NLP keyword fit scoring.
-- Career Guide CV review, mock interview, and event-interest requests saved to the database.
-- CV attachments stored on the API server during local development.
+- **Frontend:** React, TypeScript, Vite, and Tailwind CSS
+- **Backend:** Python, FastAPI, SQLAlchemy, and Alembic
+- **Data:** SQLite for local development and PostgreSQL support
+- **Integrations:** CareerJet, Exa, YouTube Data API, and Gemini
 
-Matching compares normalized skills and profile text, then adds programme, location, and timing signals. The score explains relevance and does not predict hiring outcomes. Blank location or date fields contribute partial points instead of blocking every result.
+## What I built
 
-## Configuration limits
+I built student, Career Centre, and employer areas; internship discovery with CareerJet and Exa; programme and location-aware opportunity matching; and a staff-managed learning resources workflow. Staff can create resources manually and review discoveries from YouTube and Exa before sharing them with students. Students can also submit career support requests, including CV review and mock interview requests.
 
-The repository does not contain Supabase credentials, a mail provider, or an official event-registration form. Local SQLite works without an account. Use a Supabase project connection string to move the database online. Emails are not sent yet, and CV attachments need private durable file storage before public deployment. Read [DEVELOPMENT.md](DEVELOPMENT.md) before exposing the service to judges.
+## Still in progress
+
+I’m continuing to improve reliability and testing. The planned document-grounded RAG assistant and automated notification workflows are not yet complete.

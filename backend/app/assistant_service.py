@@ -80,7 +80,7 @@ def _tokens(text: str) -> list[str]:
 @lru_cache(maxsize=1)
 def load_corpus() -> tuple[dict[str, Any], ...]:
     if not CORPUS_PATH.is_file():
-        return ()
+        raise FileNotFoundError(f"Knowledge corpus is missing: {CORPUS_PATH.name}")
     raw = json.loads(CORPUS_PATH.read_text(encoding="utf-8"))
     chunks = raw.get("chunks")
     if not isinstance(chunks, list):
@@ -525,11 +525,4 @@ def answer_question(
             return _grounded_answer(question, contexts)
         answer = GENERAL_ADVICE[general_topic]
         return answer, "general_guidance"
-    if not contexts and not CORPUS_PATH.is_file():
-        return (
-            "APU-specific internship reference documents are not configured in this copy. "
-            "I can still help with general career questions; please confirm internship requirements "
-            "with your academic mentor or the Career Centre.",
-            "knowledge_gap",
-        )
     return _grounded_answer(question, contexts)

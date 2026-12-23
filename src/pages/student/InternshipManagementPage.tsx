@@ -158,7 +158,7 @@ export const InternshipManagementPage: React.FC<InternshipManagementPageProps> =
         </span>
       </div>
 
-      {/* Internal Sub-Navigation Tabs synced with Sidebar */}
+      {/* Internal sub-navigation stays in sync with the active portal page. */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
         <button
           type="button"

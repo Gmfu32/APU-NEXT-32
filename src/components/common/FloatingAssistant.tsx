@@ -28,9 +28,13 @@ const QUICK_QUESTIONS = [
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_ATTACHMENT = /\.(pdf|docx|txt)$/i;
 
-export const FloatingAssistant: React.FC = () => {
+interface FloatingAssistantProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export const FloatingAssistant: React.FC<FloatingAssistantProps> = ({ open, onClose }) => {
   const { role, showAuthModal, navigate } = useApp();
-  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [attachment, setAttachment] = useState<File | null>(null);
   const [attachmentError, setAttachmentError] = useState('');
@@ -110,11 +114,22 @@ export const FloatingAssistant: React.FC = () => {
     }
   };
 
-  return <div className="fixed inset-0 z-50 pointer-events-none">
-    {open && <aside className="pointer-events-auto absolute right-0 top-0 flex h-full w-full max-w-[390px] flex-col border-l border-slate-700 bg-[#242424] text-white shadow-2xl">
-      <header className="flex items-center justify-between border-b border-white/10 bg-[#242424] px-5 py-4 text-white">
-        <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl border border-white/15 bg-white/10"><Bot size={21} /></span><div><p className="font-bold">APU NEXT</p><p className="text-xs text-slate-300">Your career companion</p></div></div>
-        <button type="button" onClick={() => setOpen(false)} className="rounded-full p-2 text-slate-300 hover:bg-white/10 hover:text-white" aria-label="Close APU NEXT"><X size={20} /></button>
+  return <aside
+    className={`fixed bottom-0 right-0 top-[65px] z-50 h-[calc(100dvh-65px)] shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out md:sticky md:inset-y-auto md:right-auto md:top-[65px] md:h-[calc(100vh-65px)] ${
+      open ? 'w-screen md:w-[min(410px,45vw)]' : 'w-0'
+    }`}
+    aria-hidden={!open}
+    inert={!open}
+  >
+    <div className={`flex h-full w-screen flex-col border-l border-slate-700 bg-[#242424] text-white shadow-2xl transition-opacity duration-200 md:w-[min(410px,45vw)] ${
+      open ? 'opacity-100' : 'opacity-0'
+    }`}>
+      <header className="flex items-center justify-between border-b border-white/10 bg-[#242424] px-4 sm:px-5 py-4 text-white">
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-xl border border-white/15 bg-white/10"><Bot size={21} /></span>
+          <div><p className="font-bold">APU NEXT</p><p className="text-xs text-slate-300">Your career companion</p></div>
+        </div>
+        <button type="button" onClick={onClose} className="rounded-full p-2 text-slate-300 transition hover:bg-white/10 hover:text-white" aria-label="Close APU NEXT"><X size={20} /></button>
       </header>
       <div className="flex-1 space-y-4 overflow-y-auto bg-[#242424] p-5">
         {messages.map((message, index) => <div key={`${message.from}-${index}`} className={`max-w-[92%] rounded-2xl px-4 py-3 text-sm leading-6 ${message.from === 'student' ? 'ml-auto bg-blue-600 text-white' : 'border border-white/10 bg-[#303030] text-slate-100 shadow-sm'}`}>
@@ -122,10 +137,10 @@ export const FloatingAssistant: React.FC = () => {
           {message.mode && <p className="mt-2 text-[11px] font-semibold text-slate-400">{assistantModeLabel(message.mode)}</p>}
           {message.sources && message.sources.length > 0 && <div className="mt-3 border-t border-white/10 pt-2 text-xs text-slate-400"><p className="font-bold text-slate-300">Sources</p>{message.sources.map(source => <p key={`${source.document}-${source.location}`} className="truncate">{assistantSourceLabel(source)}</p>)}</div>}
           {message.retryQuestion && <button type="button" onClick={() => void send(message.retryQuestion ?? '', message.retryFile)} className="mt-3 rounded-lg border border-white/20 px-3 py-1 text-xs font-semibold text-blue-200 hover:bg-white/10">Retry</button>}
-          {message.link && <button type="button" onClick={() => { navigate(message.link!); setOpen(false); }} className="mt-2 inline-flex items-center gap-1 font-bold text-blue-700">{message.label}<ArrowRight size={14} /></button>}
+          {message.link && <button type="button" onClick={() => { navigate(message.link!); onClose(); }} className="mt-2 inline-flex items-center gap-1 font-bold text-blue-300 hover:text-blue-200">{message.label}<ArrowRight size={14} /></button>}
         </div>)}
         {sending && <div className="max-w-[92%] rounded-2xl border border-white/10 bg-[#303030] px-4 py-3 text-sm text-slate-300"><span className="inline-flex items-center gap-2"><span className="h-2 w-2 animate-pulse rounded-full bg-blue-400" /> APU NEXT is thinking…</span></div>}
-        {messages.length === 1 && <div className="flex flex-wrap gap-2">{QUICK_QUESTIONS.map(question => <button key={question} type="button" onClick={() => void send(question)} className="rounded-full border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50">{question}</button>)}</div>}
+        {messages.length === 1 && <div className="flex flex-wrap gap-2">{QUICK_QUESTIONS.map(question => <button key={question} type="button" onClick={() => void send(question)} className="rounded-full border border-white/15 bg-[#303030] px-3 py-2 text-left text-xs font-semibold text-slate-200 transition hover:border-blue-400/50 hover:bg-[#383838]">{question}</button>)}</div>}
       </div>
       <form onSubmit={event => { event.preventDefault(); void send(draft); }} className="border-t border-white/10 bg-[#242424] p-4">
         {attachment && <div className="mb-3 flex items-center justify-between rounded-xl bg-white/10 px-3 py-2 text-xs text-slate-200"><span className="truncate">{attachment.name}</span><button type="button" onClick={() => setAttachment(null)} aria-label="Remove attachment"><X size={14} /></button></div>}
@@ -133,13 +148,12 @@ export const FloatingAssistant: React.FC = () => {
         {attachmentError && <p role="alert" className="mb-2 text-xs text-rose-300">{attachmentError}</p>}
         <div className="flex items-center gap-2 rounded-2xl border border-slate-600 bg-[#2d2d2d] p-2 focus-within:border-blue-400">
           <button type="button" onClick={() => fileInput.current?.click()} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-slate-300 hover:bg-white/10 hover:text-white" aria-label="Attach file"><Plus size={19} /><input ref={fileInput} type="file" className="hidden" accept=".pdf,.docx,.txt" onChange={event => { const selected = event.target.files?.[0] || null; setAttachmentError(selected && !ACCEPTED_ATTACHMENT.test(selected.name) ? 'Choose a PDF, DOCX, or TXT file.' : selected && selected.size > MAX_ATTACHMENT_BYTES ? 'Attachments must be 5 MB or smaller.' : ''); setAttachment(selected && ACCEPTED_ATTACHMENT.test(selected.name) && selected.size <= MAX_ATTACHMENT_BYTES ? selected : null); event.target.value = ''; }} /></button>
-          <input value={draft} onChange={event => setDraft(event.target.value)} placeholder="Message APU NEXT..." className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm text-white outline-none placeholder:text-slate-400" />
+          <input aria-label="Message APU NEXT" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Message APU NEXT..." className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm text-white outline-none placeholder:text-slate-400" />
           <button type="button" onClick={toggleMicrophone} className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${listening ? 'bg-rose-500/20 text-rose-300' : 'text-slate-300 hover:bg-white/10 hover:text-white'}`} aria-label={listening ? 'Stop microphone' : 'Use microphone'}>{listening ? <Square size={15} /> : <Mic size={18} />}</button>
           <button type="submit" disabled={sending || (!draft.trim() && !attachment)} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-blue-600 text-white disabled:opacity-40" aria-label="Send message"><Send size={17} /></button>
         </div>
       </form>
-      <button type="button" onClick={() => { navigate('ai-assistant'); setOpen(false); }} className="flex items-center justify-center gap-2 border-t border-slate-100 py-3 text-xs font-semibold text-slate-500 hover:text-blue-700"><BookOpen size={15} /> Open full assistant</button>
-    </aside>}
-    <button type="button" onClick={() => setOpen(value => !value)} className="pointer-events-auto fixed bottom-6 right-6 grid h-16 w-16 place-items-center rounded-full border-4 border-white bg-gradient-to-br from-blue-500 via-blue-600 to-indigo-700 text-white shadow-xl shadow-blue-900/30 transition hover:scale-105" aria-label={open ? 'Close APU NEXT' : 'Open APU NEXT'}>{open ? <X size={25} /> : <Bot size={29} />} {!open && <span className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-400" />}</button>
-  </div>;
+      <button type="button" onClick={() => { navigate('ai-assistant'); onClose(); }} className="flex items-center justify-center gap-2 border-t border-white/10 py-3 text-xs font-semibold text-slate-300 transition hover:bg-white/5 hover:text-white"><BookOpen size={15} /> Open full assistant</button>
+    </div>
+  </aside>;
 };

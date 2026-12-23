@@ -1,10 +1,11 @@
 """APU NEXT API: account access, student profiles, opportunity matching and requests."""
 import base64
-import calendar
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
+import logging
 import os
 import smtplib
 import re
@@ -20,18 +21,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text, create_engine, func, select
+from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, create_engine, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
+from . import web_search_discovery
+
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./apu_next.db")
 if DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
@@ -41,8 +45,6 @@ engine_options: dict[str, Any] = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite"):
     engine_options["connect_args"] = {"check_same_thread": False}
 engine = create_engine(DATABASE_URL, **engine_options)
-# Use a process-local random key for development when none is configured. A
-# deployment must set AUTH_SECRET to a stable, private value.
 configured_auth_secret = os.getenv("AUTH_SECRET", "").strip()
 if configured_auth_secret == "replace-with-a-long-random-secret-before-deployment":
     configured_auth_secret = ""
@@ -50,6 +52,34 @@ AUTH_SECRET = configured_auth_secret or secrets.token_urlsafe(48)
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./uploads")).resolve()
 EVENT_QR_PATH = BACKEND_DIR / "assets" / "event-qr.webp"
 CAREERJET_API_URL = "https://search.api.careerjet.net/v4/query"
+LOGGER = logging.getLogger(__name__)
+BACKEND_PUBLIC_IP: str | None = None
+
+
+def detect_backend_public_ip() -> str | None:
+    try:
+        request = urllib_request.Request("https://api.ipify.org", headers={"User-Agent": "APU-NEXT-IP-Check/1.0"})
+        with urllib_request.urlopen(request, timeout=4) as response:
+            value = response.read(80).decode("ascii", "ignore").strip()
+        address = ipaddress.ip_address(value)
+        return value if address.is_global else None
+    except (urllib_error.URLError, TimeoutError, OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def refresh_careerjet_ip_status() -> dict[str, Any]:
+    global BACKEND_PUBLIC_IP
+    BACKEND_PUBLIC_IP = detect_backend_public_ip()
+    configured_ip = os.getenv("CAREERJET_USER_IP", "").strip()
+    matches = bool(BACKEND_PUBLIC_IP and configured_ip and BACKEND_PUBLIC_IP == configured_ip)
+    if BACKEND_PUBLIC_IP and BACKEND_PUBLIC_IP != configured_ip:
+        LOGGER.warning("CareerJet public IP mismatch: backend public IP %s differs from CAREERJET_USER_IP.", BACKEND_PUBLIC_IP)
+    message = (
+        f"Your public IP is {BACKEND_PUBLIC_IP}. Update it in your CareerJet account and CAREERJET_USER_IP."
+        if BACKEND_PUBLIC_IP and BACKEND_PUBLIC_IP != configured_ip
+        else None
+    )
+    return {"publicIp": BACKEND_PUBLIC_IP, "matchesConfigured": matches, "message": message}
 
 
 class Base(DeclarativeBase):
@@ -118,6 +148,34 @@ class ApprovalEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class WebSearchRun(Base):
+    __tablename__ = "web_search_runs"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(80), index=True)
+    program: Mapped[str] = mapped_column(String(100))
+    location: Mapped[str] = mapped_column(String(100))
+    skills: Mapped[list[str]] = mapped_column(JSON, default=list)
+    queries: Mapped[list[str]] = mapped_column(JSON, default=list)
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    filtered_out: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    limit_reached: Mapped[bool] = mapped_column(Boolean, default=False)
+    date_window: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    provider: Mapped[str] = mapped_column(String(20), default="exa")
+    estimated_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    raw_results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_fetches_used: Mapped[int] = mapped_column(Integer, default=0)
+    processed_result_count: Mapped[int] = mapped_column(Integer, default=0)
+    search_result_count: Mapped[int] = mapped_column(Integer, default=0)
+    valid_result_count: Mapped[int] = mapped_column(Integer, default=0)
+    imported_count: Mapped[int] = mapped_column(Integer, default=0)
+    errors: Mapped[list[str]] = mapped_column(JSON, default=list)
+    stage: Mapped[str] = mapped_column(String(30), default="queued")
+    progress_events: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class CareerRequest(Base):
     __tablename__ = "career_requests"
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -127,6 +185,33 @@ class CareerRequest(Base):
     uploaded_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     uploaded_file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class LearningResource(Base):
+    __tablename__ = "learning_resources"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    status: Mapped[str] = mapped_column(String(30), default="Draft", index=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_by: Mapped[str] = mapped_column(String(80), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class LearningResourceDiscoveryRun(Base):
+    __tablename__ = "learning_resource_discovery_runs"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(80), index=True)
+    programme: Mapped[str] = mapped_column(String(100))
+    location: Mapped[str] = mapped_column(String(100))
+    topic: Mapped[str] = mapped_column(String(120), default="")
+    queries: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    category_attempts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    raw_results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    filtered_out: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    errors: Mapped[list[str]] = mapped_column(JSON, default=list)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class InternshipReport(Base):
@@ -199,6 +284,58 @@ class CareerjetDiscoveryPayload(BaseModel):
     page: int = Field(default=1, ge=1, le=50)
 
 
+class LearningResourcePayload(BaseModel):
+    resource: dict[str, Any]
+    status: str = Field(default="Draft", pattern="^(Draft|Pending Review)$")
+
+
+class LearningResourceStatusPayload(BaseModel):
+    status: str = Field(pattern="^(Draft|Pending Review|Published|Hidden)$")
+
+
+class YouTubeResourceSearchPayload(BaseModel):
+    programme: str = Field(min_length=2, max_length=100)
+    location: str = Field(min_length=2, max_length=100)
+    topic: str = Field(default="", max_length=120)
+
+
+class NewsResourceSearchPayload(BaseModel):
+    programme: str = Field(min_length=2, max_length=100)
+    location: str = Field(min_length=2, max_length=100)
+    topic: str = Field(default="", max_length=120)
+
+
+class YouTubeSummaryItem(BaseModel):
+    videoId: str = Field(min_length=1, max_length=30)
+    sentence: str = Field(min_length=1, max_length=320)
+
+
+class YouTubeSummaryBatch(BaseModel):
+    summaries: list[YouTubeSummaryItem] = Field(max_length=8)
+
+
+class NewsRelevanceItem(BaseModel):
+    index: int = Field(ge=0, le=7)
+    relevant: bool
+    reason: str = Field(min_length=1, max_length=240)
+    sentence: str = Field(min_length=1, max_length=320)
+
+
+class NewsRelevanceBatch(BaseModel):
+    items: list[NewsRelevanceItem] = Field(max_length=8)
+
+
+class WebSearchDiscoveryPayload(BaseModel):
+    program: str = Field(min_length=2, max_length=100)
+    location: str = Field(min_length=2, max_length=100)
+    skills: list[str] = Field(default_factory=list, max_length=20)
+
+
+class WebSearchImportPayload(BaseModel):
+    run_id: str = Field(min_length=1, max_length=80)
+    result_index: int = Field(ge=0, le=19)
+
+
 class CareerjetImportPayload(BaseModel):
     programme_id: str = Field(min_length=1, max_length=100)
     job: dict[str, Any]
@@ -269,6 +406,9 @@ class AssistantQuestionPayload(BaseModel):
 
 
 app = FastAPI(title="APU NEXT Career API", version="1.0.0")
+LEARNING_RESOURCE_IMAGE_DIR = UPLOAD_DIR / "learning-resource-images"
+LEARNING_RESOURCE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/learning-resource-images", StaticFiles(directory=str(LEARNING_RESOURCE_IMAGE_DIR)), name="learning-resource-images")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(","),
@@ -463,6 +603,7 @@ def recompute(db: Session, student_id: str) -> None:
 
 @app.on_event("startup")
 def initialize_database() -> None:
+    refresh_careerjet_ip_status()
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
         columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(students)").fetchall()} if DATABASE_URL.startswith("sqlite") else set()
@@ -1210,6 +1351,73 @@ def download_cv(student_id: str, account: Account = Depends(current_account)) ->
         return FileResponse(path, filename=student.cv_file_name or path.name)
 
 
+RESUME_DATE_TOKEN = (
+    r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,9},?\s+(?:19|20)\d{2}|"
+    r"[A-Za-z]{3,9}\s+\d{1,2},?\s+(?:19|20)\d{2}|"
+    r"[A-Za-z]{3,9}\s+(?:19|20)\d{2}|(?:19|20)\d{2})"
+)
+
+
+def _parse_resume_date(value: str) -> str:
+    clean = value.strip().replace(",", "")
+    for date_format in ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(clean, date_format).date().isoformat()
+        except ValueError:
+            continue
+    return ""
+
+
+def _extract_resume_dates(text: str) -> tuple[str, str, bool, str]:
+    date_range = re.search(
+        rf"(?<![\w/])(?P<start>{RESUME_DATE_TOKEN})(?!\w)\s*(?:-|–|—|to)\s*"
+        rf"(?P<end>present|current|{RESUME_DATE_TOKEN})(?!\w)",
+        text,
+        re.I,
+    )
+    if date_range:
+        start_raw = date_range.group("start").strip()
+        end_raw = date_range.group("end").strip()
+        current = end_raw.lower() in {"present", "current"}
+        return (
+            _parse_resume_date(start_raw),
+            "" if current else _parse_resume_date(end_raw),
+            current,
+            f"{start_raw} – {end_raw}",
+        )
+
+    start_match = re.search(
+        rf"(?:^|[·\n])\s*(?:start(?:ing)?(?:\s+date)?|from)\s*[:\-]\s*(?P<value>{RESUME_DATE_TOKEN})",
+        text,
+        re.I,
+    )
+    end_match = re.search(
+        rf"(?:^|[·\n])\s*(?:end(?:ing)?(?:\s+date)?|to|graduation date)\s*[:\-]\s*"
+        rf"(?P<value>present|current|{RESUME_DATE_TOKEN})",
+        text,
+        re.I,
+    )
+    start_raw = start_match.group("value").strip() if start_match else ""
+    end_raw = end_match.group("value").strip() if end_match else ""
+    end_is_current = end_raw.lower() in {"present", "current"}
+    current = end_is_current or bool(
+        re.search(r"(?:^|[·\n])\s*currently\s+(?:working|studying)\s*[:\-]\s*(?:yes|true|current|present)\b", text, re.I)
+    )
+    period = f"{start_raw} – {end_raw}" if start_raw and end_raw else start_raw or end_raw
+    return (
+        _parse_resume_date(start_raw),
+        "" if end_is_current else _parse_resume_date(end_raw),
+        current,
+        period,
+    )
+
+
+def _resume_labeled_value(text: str, labels: tuple[str, ...]) -> str:
+    label_pattern = "|".join(re.escape(label) for label in labels)
+    match = re.search(rf"(?:^|[·\n])\s*(?:{label_pattern})\s*[:\-]\s*([^·\n]+)", text, re.I)
+    return match.group(1).strip() if match else ""
+
+
 def parse_resume_profile(text: str, student_id: str, account_name: str, account_email: str) -> dict[str, Any]:
     """Extract reviewable resume fields using section cues and conservative patterns."""
     lines = [re.sub(r"^[\s•*▪◦–—-]+", "", line).strip() for line in text.splitlines()]
@@ -1245,8 +1453,15 @@ def parse_resume_profile(text: str, student_id: str, account_name: str, account_
         group: list[str] = []
         for line in items:
             date_line = bool(re.search(r"\b(?:19|20)\d{2}\b", line))
-            record_start = bool(re.match(r"^(?:intern|junior|senior|assistant|associate|software|data|business|marketing|research|project|volunteer|student|graduate|[A-Z][a-z]+\s+(?:engineer|analyst|manager|developer|intern|assistant))", line, re.I))
-            if group and (date_line and any(re.search(r"\b(?:19|20)\d{2}\b", old) for old in group) or record_start and len(group) >= 3):
+            labelled_date = bool(re.match(r"^(?:start(?:ing)?(?:\s+date)?|end(?:ing)?(?:\s+date)?|graduation date)\s*[:\-]", line, re.I))
+            record_start = bool(re.match(
+                r"^(?:qualification\s*[:\-]\s*)?(?:bachelor|master|diploma|phd|b\.?sc|b\.?eng|bba|mba|"
+                r"intern|junior|senior|assistant|associate|software|data|business|marketing|research|project|"
+                r"volunteer|student|graduate|[A-Z][a-z]+\s+(?:engineer|analyst|manager|developer|intern|assistant))",
+                line,
+                re.I,
+            ))
+            if group and (date_line and not labelled_date and any(re.search(r"\b(?:19|20)\d{2}\b", old) for old in group) or record_start and len(group) >= 3):
                 result.append(group)
                 group = []
             group.append(line)
@@ -1285,19 +1500,59 @@ def parse_resume_profile(text: str, student_id: str, account_name: str, account_
     degree_match = re.search(r"\b(?:Bachelor(?:'s)?|BSc|B\.Sc\.?|BA|B\.A\.?|BEng|B\.Eng\.?|BBA|B\.B\.A\.?|Master(?:'s)?|MSc|M\.Sc\.?|MBA|PhD|Diploma)\b[^\n]{0,120}", normalized_text, re.I)
     degree = degree_match.group(0).strip(" ,|-") if degree_match else ""
 
-    education_rows: list[dict[str, str]] = []
+    education_rows: list[dict[str, Any]] = []
     education_text = sections["education"]
     edu_groups = blocks(education_text) if education_text else []
     if not edu_groups and degree:
         edu_groups = [[degree] + [line for line in lines if re.search(r"\b(?:university|college|institute|APU)\b", line, re.I)][:1]]
     for index, group in enumerate(edu_groups):
         block_text = " · ".join(group)
-        qualification = next((line for line in group if re.search(r"bachelor|master|diploma|phd|bsc|b\.sc|beng|bba|mba|degree", line, re.I)), group[0] if group else "")
-        institution = next((line for line in group if re.search(r"university|college|institute|APU", line, re.I) and line != qualification), "")
-        date_match = re.search(r"((?:19|20)\d{2})\s*(?:-|–|to|—)\s*((?:19|20)\d{2}|Present|Current)", block_text, re.I)
-        period = f"{date_match.group(1)}–{date_match.group(2)}" if date_match else ""
+        qualification = _resume_labeled_value(block_text, ("qualification", "degree")) or next(
+            (line for line in group if re.search(r"bachelor|master|diploma|phd|bsc|b\.sc|beng|bba|mba|degree", line, re.I)),
+            "",
+        )
+        institution = _resume_labeled_value(block_text, ("institution", "university", "college"))
+        if not institution:
+            institution = next((line for line in group if re.search(r"university|college|institute|APU", line, re.I) and line != qualification), "")
+        programme = _resume_labeled_value(
+            block_text,
+            ("programme", "program", "programme / major", "program / major", "programme/major", "program/major", "major", "specialisation", "specialization"),
+        )
+        if not programme and qualification:
+            programme_match = re.search(
+                r"\b(?:bachelor(?:'s)?|b\.?sc\.?|b\.?eng\.?|b\.?ba\.?|master(?:'s)?|m\.?sc\.?|m\.?ba\.?|diploma|phd)\b"
+                r"\s+(?:of|in)\s+([^,;(]+)",
+                qualification,
+                re.I,
+            )
+            programme = programme_match.group(1).strip() if programme_match else ""
+        start_date, end_date, currently_studying, period = _extract_resume_dates(block_text)
+        location_value = _resume_labeled_value(block_text, ("location", "campus"))
+        description_lines = [
+            line for line in group
+            if line != institution
+            and line != qualification
+            and not _extract_resume_dates(line)[3]
+            and not re.match(r"^(?:institution|university|college|qualification|degree|programme(?:\s*/\s*major)?|program(?:\s*/\s*major)?|major|specialisation|specialization|location|campus|grade|cgpa|gpa|currently studying)\s*[:\-]", line, re.I)
+        ]
         grade_match = re.search(r"(?:CGPA|GPA|grade)\s*[:\-]?\s*([0-9]+(?:\.[0-9]+)?(?:\s*/\s*[0-9]+(?:\.[0-9]+)?)?)", block_text, re.I)
-        education_rows.append({"id": f"edu-cv-{index+1}", "institution": institution, "qualification": qualification, "period": period, "grade": grade_match.group(1) if grade_match else ""})
+        description = " ".join(
+            re.sub(r"^description\s*[:\-]\s*", "", line, flags=re.I)
+            for line in description_lines
+        ).strip()
+        education_rows.append({
+            "id": f"edu-cv-{index+1}",
+            "institution": institution,
+            "qualification": qualification,
+            "programme": programme,
+            "location": location_value,
+            "startDate": start_date,
+            "endDate": end_date,
+            "currentlyStudying": currently_studying,
+            "description": description,
+            "period": period,
+            "grade": grade_match.group(1) if grade_match else "",
+        })
 
     current_year = date.today().year
     year_of_study = ""
@@ -1310,21 +1565,20 @@ def parse_resume_profile(text: str, student_id: str, account_name: str, account_
         remaining = max(0, max(graduation_years) - current_year)
         year_of_study = f"Year {max(1, min(3, 3 - remaining))}"
 
-    months = {name.lower(): number for number, name in enumerate(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"], 1)}
-    months.update({name[:3].lower(): number for name, number in list(months.items())})
-    placement_start = placement_end = ""
+    placement_start = placement_end = placement_period = ""
     for line in lines:
-        if re.search(r"internship|industrial training|placement", line, re.I):
-            range_match = re.search(r"([A-Za-z]{3,9})\s+(20\d{2})\s*(?:-|–|to|—)\s*([A-Za-z]{3,9})\s+(20\d{2})", line, re.I)
-            if range_match and range_match.group(1).lower()[:3] in months and range_match.group(3).lower()[:3] in months:
-                placement_start = f"{range_match.group(2)}-{months[range_match.group(1).lower()[:3]]:02d}-01"
-                end_month = months[range_match.group(3).lower()[:3]]
-                end_day = calendar.monthrange(int(range_match.group(4)), end_month)[1]
-                placement_end = f"{range_match.group(4)}-{end_month:02d}-{end_day:02d}"
-                break
-            iso_range = re.search(r"(20\d{2}-\d{2}-\d{2})\s*(?:-|–|to|—)\s*(20\d{2}-\d{2}-\d{2})", line)
-            if iso_range:
-                placement_start, placement_end = iso_range.groups()
+        explicit_placement_period = re.search(
+            r"\b(?:internship\s+(?:placement\s+)?(?:period|dates|window|start(?:\s+date)?|end(?:\s+date)?)|"
+            r"placement\s+(?:period|dates|window|start(?:\s+date)?|end(?:\s+date)?)|"
+            r"industrial\s+training\s+(?:period|dates|window|start(?:\s+date)?|end(?:\s+date)?)|"
+            r"internship\s+placement(?=\s*[:\-])|placement(?=\s*[:\-]))\b",
+            line,
+            re.I,
+        )
+        if explicit_placement_period:
+            placement_start, placement_end, _, detected_period = _extract_resume_dates(line)
+            placement_period = detected_period if not placement_start and not placement_end else ""
+            if detected_period:
                 break
 
     catalog = ["Python", "Java", "JavaScript", "TypeScript", "React", "SQL", "Power BI", "Excel", "C++", "C#", "AWS", "Azure", "Machine Learning", "Git", "Linux", "Figma", "Communication", "Data Analytics", "UI/UX", "HTML", "CSS", "Node.js", "Docker", "Tableau", "AutoCAD", "Adobe Photoshop", "Illustrator", "Project Management", "Research", "SPSS", "MySQL", "PostgreSQL"]
@@ -1341,19 +1595,39 @@ def parse_resume_profile(text: str, student_id: str, account_name: str, account_
         for index, group in enumerate(groups):
             if not group:
                 continue
-            joined = " ".join(group)
-            date_text = re.search(
-                r"(?:[A-Za-z]+\s+)?20\d{2}\s*(?:-|–|to|—)\s*"
-                r"(?:Present|Current|(?:[A-Za-z]+\s+)?20\d{2})",
-                joined,
-                re.I,
-            )
-            period = date_text.group(0) if date_text else ""
-            first = group[0]
+            joined = " · ".join(group)
+            start_date, end_date, current, period = _extract_resume_dates(joined)
             if kind == "experience":
-                organization = next((line for line in group[1:] if re.search(r"\b(?:Sdn\.? Bhd\.?|Ltd\.?|Inc\.?|University|College|Company|Organization|Bank|Technologies|Solutions)\b", line, re.I)), group[1] if len(group) > 1 else "")
-                summary_lines = [line for line in group[1:] if line != organization and line != period]
-                output.append({"id": f"exp-cv-{index+1}", "role": first, "organization": organization, "period": period, "summary": " ".join(summary_lines)})
+                role = _resume_labeled_value(joined, ("job title", "role", "position")) or group[0]
+                organization = _resume_labeled_value(joined, ("company", "employer", "organization", "organisation"))
+                if not organization:
+                    organization = next((line for line in group[1:] if re.search(r"\b(?:Sdn\.? Bhd\.?|Ltd\.?|Inc\.?|University|College|Company|Organization|Bank|Technologies|Solutions)\b", line, re.I)), group[1] if len(group) > 1 else "")
+                metadata_labels = re.compile(
+                    r"^(?:job title|role|position|company|employer|organization|organisation|employment type|type|"
+                    r"location|work arrangement|work mode|start(?:ing)?(?: date)?|end(?:ing)?(?: date)?|"
+                    r"currently working)\s*[:\-]",
+                    re.I,
+                )
+                summary_lines = [
+                    re.sub(r"^description\s*[:\-]\s*", "", line, flags=re.I)
+                    for line in group
+                    if line not in {role, organization}
+                    and not _extract_resume_dates(line)[3]
+                    and not metadata_labels.match(line)
+                ]
+                output.append({
+                    "id": f"exp-cv-{index+1}",
+                    "role": role.removeprefix("Job Title: ").strip(),
+                    "organization": organization,
+                    "period": period,
+                    "summary": " ".join(summary_lines).strip(),
+                    "employmentType": _resume_labeled_value(joined, ("employment type", "type")),
+                    "location": _resume_labeled_value(joined, ("location",)),
+                    "workArrangement": _resume_labeled_value(joined, ("work arrangement", "work mode")),
+                    "startDate": start_date,
+                    "endDate": end_date,
+                    "currentlyWorking": current,
+                })
             elif kind == "project":
                 summary = " ".join(group[1:])
                 stack = [skill for skill in skills if skill.lower() in joined.lower()]
@@ -1375,6 +1649,7 @@ def parse_resume_profile(text: str, student_id: str, account_name: str, account_
         "yearOfStudy": year_of_study, "graduationStatus": "Current Student", "bio": summary, "skills": skills,
         "careerInterests": [], "preferredIndustries": [], "preferredLocations": [location] if location else [],
         "internshipAvailability": "", "internshipStartDate": placement_start, "internshipEndDate": placement_end,
+        "internshipPlacementPeriod": placement_period,
         "openToMatches": True, "cvFileName": None, "cvUpdatedDate": None, "projects": extract_records(sections["projects"], "project"),
         "certifications": extract_records(sections["certifications"], "certification"), "education": education_rows,
         "workExperience": extract_records(sections["experience"], "experience"),
@@ -1576,6 +1851,7 @@ def student_opportunity_view(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def careerjet_search(request: Request, keywords: str, location: str, page: int) -> dict[str, Any]:
+    refresh_careerjet_ip_status()
     api_key = os.getenv("CAREERJET_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(503, "Careerjet search is not configured. Add CAREERJET_API_KEY to backend/.env.")
@@ -1658,6 +1934,11 @@ def careerjet_search(request: Request, keywords: str, location: str, page: int) 
         "jobs": [job for job in jobs if isinstance(job, dict)],
         "locations": data.get("locations", []),
     }
+
+
+@app.get("/api/v1/admin/careerjet/ip-status")
+def careerjet_ip_status(account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    return refresh_careerjet_ip_status()
 
 
 @app.post("/api/v1/admin/careerjet/discover")
@@ -1900,6 +2181,352 @@ def refresh_careerjet_opportunity(
         db.add(ApprovalEvent(id=f"{opportunity_id}:refreshed:{uuid.uuid4().hex[:8]}", opportunity_id=opportunity_id, action="careerjet_refreshed", actor=account.id))
         db.commit()
         return {"opportunity": item.data, "availabilityStatus": availability}
+
+
+def _validate_web_search_payload(payload: WebSearchDiscoveryPayload) -> None:
+    if payload.program not in web_search_discovery.PROGRAMS or payload.location not in web_search_discovery.LOCATIONS:
+        raise HTTPException(422, "Choose a supported program and location")
+
+
+def _create_web_search_run(payload: WebSearchDiscoveryPayload, account: Account) -> tuple[str, datetime]:
+    now = datetime.utcnow()
+    with Session(engine) as db:
+        run = WebSearchRun(
+            id=f"web-search-{uuid.uuid4().hex}",
+            actor_id=account.id,
+            program=payload.program,
+            location=payload.location,
+            skills=payload.skills,
+            queries=[],
+            results=[],
+            provider="exa",
+            raw_results=[],
+            errors=[],
+            stage="queued",
+            progress_events=[],
+            started_at=now,
+        )
+        run_id = run.id
+        db.add(run)
+        db.commit()
+    return run_id, now
+
+
+def _execute_web_search_run(run_id: str, program: str, location: str, skills: list[str]) -> dict[str, Any]:
+    def record_stage(stage: str) -> None:
+        with Session(engine) as db:
+            run = db.get(WebSearchRun, run_id)
+            if not run:
+                return
+            events = list(run.progress_events or [])
+            events.append({"stage": stage, "at": datetime.utcnow().isoformat()})
+            run.stage = stage
+            run.progress_events = events[-64:]
+            db.commit()
+
+    try:
+        with Session(engine) as db:
+            existing = [item.data for item in db.scalars(select(OpportunityRecord)).all()]
+        result = web_search_discovery.discover(
+            program,
+            location,
+            existing,
+            skills=skills,
+            progress_callback=record_stage,
+        )
+    except web_search_discovery.DiscoveryConfigurationError as error:
+        message = str(error)
+        completed_at = datetime.utcnow()
+        with Session(engine) as db:
+            run = db.get(WebSearchRun, run_id)
+            if run:
+                run.errors = [message]
+                run.stage = "failed"
+                run.completed_at = completed_at
+                db.commit()
+        return {"ok": False, "statusCode": 503, "message": message}
+    except (web_search_discovery.DiscoveryError, ValidationError, ValueError) as error:
+        message = str(error) if isinstance(error, web_search_discovery.DiscoveryError) else "Search providers returned invalid structured data."
+        completed_at = datetime.utcnow()
+        with Session(engine) as db:
+            run = db.get(WebSearchRun, run_id)
+            if run:
+                run.errors = [message]
+                run.stage = "failed"
+                run.completed_at = completed_at
+                db.commit()
+        return {"ok": False, "statusCode": 502, "message": message}
+
+    completed_at = datetime.utcnow()
+    with Session(engine) as db:
+        run = db.get(WebSearchRun, run_id)
+        if not run:
+            return {"ok": False, "statusCode": 500, "message": "The discovery run could not be recorded"}
+        run.queries = result["queries"]
+        run.results = result["results"]
+        run.filtered_out = result["filteredOut"]
+        run.fallback_used = result["fallbackUsed"]
+        run.limit_reached = result["limitReached"]
+        run.date_window = result["dateWindow"]
+        run.provider = result["provider"]
+        run.estimated_cost = result["estimatedCost"]
+        run.raw_results = result["rawResults"]
+        run.content_fetches_used = result["contentFetchesUsed"]
+        run.processed_result_count = result["processedResultCount"]
+        run.search_result_count = result["totalSearchResults"]
+        run.valid_result_count = result["validCount"]
+        run.errors = result["errors"]
+        run.stage = "complete"
+        events = list(run.progress_events or [])
+        events.append({"stage": "complete", "at": completed_at.isoformat()})
+        run.progress_events = events[-64:]
+        run.completed_at = completed_at
+        started_at = run.started_at
+        db.commit()
+    return {
+        "ok": True,
+        "data": {
+            "runId": run_id,
+            "startedAt": started_at.isoformat(),
+            "completedAt": completed_at.isoformat(),
+            **result,
+        },
+    }
+
+
+@app.post("/api/v1/admin/web-search/discover")
+def discover_web_opportunities(
+    payload: WebSearchDiscoveryPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    _validate_web_search_payload(payload)
+    run_id, _ = _create_web_search_run(payload, account)
+    execution = _execute_web_search_run(run_id, payload.program, payload.location, payload.skills)
+    if not execution["ok"]:
+        raise HTTPException(execution["statusCode"], execution["message"])
+    return execution["data"]
+
+
+@app.post("/api/v1/admin/web-search/discover/start", status_code=202)
+def start_web_search_discovery(
+    payload: WebSearchDiscoveryPayload,
+    background_tasks: BackgroundTasks,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, str]:
+    _validate_web_search_payload(payload)
+    run_id, started_at = _create_web_search_run(payload, account)
+    background_tasks.add_task(_execute_web_search_run, run_id, payload.program, payload.location, payload.skills)
+    return {"runId": run_id, "startedAt": started_at.isoformat()}
+
+
+def _web_search_run_status(run: WebSearchRun) -> dict[str, Any]:
+    status = "failed" if run.stage == "failed" else "complete" if run.stage == "complete" else "queued" if run.stage == "queued" else "running"
+    prefilter_counts: dict[str, int] = {}
+    for item in run.filtered_out or []:
+        if item.get("prefilter"):
+            key = str(item.get("reasonCode") or "other")
+            prefilter_counts[key] = prefilter_counts.get(key, 0) + 1
+    result_limit_count = sum(item.get("reasonCode") == "result_limit" for item in (run.filtered_out or []))
+    queries = list(run.queries or [])
+    fallback_query = queries[-1] if run.fallback_used and queries else None
+    planned_queries = queries[:-1] if run.fallback_used else queries
+    return {
+        "runId": run.id,
+        "status": status,
+        "stage": run.stage,
+        "progressEvents": run.progress_events or [],
+        "queries": queries,
+        "plannedQueries": planned_queries,
+        "fallbackQuery": fallback_query,
+        "fallbackReason": (
+            f"Open fallback ran after {len(planned_queries)} planned searches returned fewer than {web_search_discovery.MIN_SHOW_RESULTS_BEFORE_FALLBACK} validated listings."
+            if run.fallback_used else
+            "Open fallback was not run because a search or cost cap was reached."
+            if run.limit_reached else
+            f"Open fallback was skipped because at least {web_search_discovery.MIN_SHOW_RESULTS_BEFORE_FALLBACK} validated listings were found."
+            if run.valid_result_count >= web_search_discovery.MIN_SHOW_RESULTS_BEFORE_FALLBACK else
+            "Open fallback was not recorded; inspect run errors for provider failures."
+        ),
+        "searchesUsed": len(queries),
+        "searchLimit": web_search_discovery.EXA_MAX_SEARCHES_PER_RUN,
+        "provider": run.provider or "exa",
+        "estimatedCost": run.estimated_cost,
+        "rawResults": run.raw_results or [],
+        "uniqueUrlCount": len({web_search_discovery._normalise_url(str(item.get("url") or "")) for item in (run.raw_results or []) if item.get("url")}),
+        "processedResultCount": run.processed_result_count or 0,
+        "resultProcessingLimit": web_search_discovery.MAX_RESULTS_PER_RUN,
+        "resultLimitCount": result_limit_count,
+        "contentFetchesUsed": run.content_fetches_used or 0,
+        "contentFetchLimit": web_search_discovery.EXA_MAX_CONTENT_FETCHES_PER_RUN,
+        "contentFetchLimitReached": any("page-content fetch limit reached" in str(error).lower() for error in (run.errors or [])),
+        "reviewLeadCount": sum(bool(item.get("potentialLead")) for item in (run.results or [])),
+        "dateUnknownReviewCount": sum(bool(item.get("dateUnknownReview")) for item in (run.results or [])),
+        "totalSearchResults": run.search_result_count,
+        "validCount": run.valid_result_count,
+        "results": run.results or [],
+        "filteredOut": run.filtered_out or [],
+        "filteredCount": len(run.filtered_out or []),
+        "preFilterRemovedCount": sum(prefilter_counts.values()),
+        "preFilterCounts": prefilter_counts,
+        "shownCount": run.valid_result_count,
+        "fallbackUsed": run.fallback_used,
+        "limitReached": run.limit_reached,
+        "dateWindow": run.date_window,
+        "errors": run.errors or [],
+        "startedAt": run.started_at.isoformat(),
+        "completedAt": run.completed_at.isoformat() if run.completed_at else None,
+    }
+
+
+@app.get("/api/v1/admin/web-search/runs/latest")
+def latest_web_search_run(account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    with Session(engine) as db:
+        run = db.scalar(
+            select(WebSearchRun)
+            .where(WebSearchRun.actor_id == account.id)
+            .order_by(WebSearchRun.started_at.desc())
+            .limit(1)
+        )
+        if not run:
+            return {"run": None, "activeProvider": "exa"}
+        status = _web_search_run_status(run)
+        return {
+            "run": {
+                "runId": status["runId"],
+                "startedAt": status["startedAt"],
+                "completedAt": status["completedAt"],
+                "resultsFound": status["validCount"],
+                "errorCount": len(status["errors"]),
+                "errors": status["errors"],
+                "provider": status["provider"],
+                "estimatedCost": status["estimatedCost"],
+            }
+        }
+
+
+@app.get("/api/v1/admin/web-search/runs/{run_id}")
+def get_web_search_run(run_id: str, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    with Session(engine) as db:
+        run = db.get(WebSearchRun, run_id)
+        if not run or run.actor_id != account.id:
+            raise HTTPException(404, "Web Search run not found")
+        return _web_search_run_status(run)
+
+
+@app.get("/api/v1/admin/web-search/opportunities")
+def list_web_search_opportunities(
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    with Session(engine) as db:
+        items = [
+            item for item in db.scalars(select(OpportunityRecord)).all()
+            if item.data.get("sourceType") == "web_search"
+        ]
+        run_providers = {
+            run.id: run.provider
+            for run in db.scalars(select(WebSearchRun)).all()
+        }
+        opportunities = []
+        for item in sorted(items, key=lambda row: row.created_at, reverse=True):
+            opportunity = dict(item.data)
+            opportunity.setdefault(
+                "webSearchProvider",
+                run_providers.get(str(opportunity.get("webSearchRunId") or ""), "web_search"),
+            )
+            opportunities.append({"opportunity": opportunity, "status": item.status})
+        return {
+            "opportunities": opportunities
+        }
+
+
+@app.post("/api/v1/admin/web-search/import")
+def import_web_search_opportunity(
+    payload: WebSearchImportPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    with Session(engine) as db:
+        run = db.get(WebSearchRun, payload.run_id)
+        if not run or run.actor_id != account.id:
+            raise HTTPException(404, "Web Search result run not found")
+        if payload.result_index >= len(run.results):
+            raise HTTPException(404, "Web Search result not found")
+        candidate = run.results[payload.result_index]
+        source_url = str(candidate.get("sourceUrl") or "")
+        if not web_search_discovery.is_public_http_url(source_url):
+            raise HTTPException(422, "This result does not have a safe public web page")
+
+        existing_items = db.scalars(select(OpportunityRecord)).all()
+        existing_data = [item.data for item in existing_items]
+        already_imported, possible_duplicate = web_search_discovery.detect_duplicates(candidate, existing_data)
+        if already_imported:
+            duplicate = next(
+                item for item in existing_items
+                if web_search_discovery.detect_duplicates(candidate, [item.data])[0]
+            )
+            return {"duplicate": True, "opportunity": duplicate.data, "status": duplicate.status}
+
+        application_url = str(candidate.get("applicationUrl") or source_url)
+        if not web_search_discovery.is_public_http_url(application_url):
+            application_url = source_url
+        opportunity_id = f"web-search-{uuid.uuid4().hex[:20]}"
+        imported_at = datetime.utcnow().isoformat()
+        is_internship = bool(candidate.get("isInternshipPosting"))
+        skills = [str(value) for value in candidate.get("requiredSkills", []) if isinstance(value, str)]
+        data = {
+            "id": opportunity_id,
+            "title": str(candidate.get("title") or "Untitled opportunity"),
+            "company": str(candidate.get("company") or ""),
+            "logoKey": "",
+            "industry": str(candidate.get("academicDiscipline") or ""),
+            "location": str(candidate.get("location") or run.location),
+            "workMode": "Not specified",
+            "roleType": "Internship" if is_internship else "Unverified opportunity type",
+            "degreeTarget": run.program,
+            "experienceLevel": "",
+            "duration": str(candidate.get("duration") or ""),
+            "allowance": "",
+            "deadline": str(candidate.get("applicationDeadline") or ""),
+            "matchScore": 0,
+            "matchExplanation": "",
+            "skills": skills,
+            "summary": str(candidate.get("description") or ""),
+            "responsibilities": [],
+            "requirements": [str(candidate["eligibility"])] if candidate.get("eligibility") else [],
+            "isDemoListing": False,
+            "approvalStatus": "Pending Review",
+            "postedByEmployer": False,
+            "sourceType": "web_search",
+            "sourceLabel": "Exa import" if str(candidate.get("provider") or "").lower() == "exa" else "Web Search import",
+            "webSearchProvider": str(candidate.get("provider") or "web_search").lower(),
+            "sourceUrl": source_url,
+            "webSearchSourceUrl": source_url,
+            "webSearchSourceDomain": str(candidate.get("sourceDomain") or ""),
+            "applicationUrl": application_url,
+            "applicationMode": "external",
+            "eligibleMajors": [run.program],
+            "webSearchRunId": run.id,
+            "importedAt": imported_at,
+            "reviewStatus": "Pending Review",
+            "reviewReason": "",
+            "possibleDuplicate": possible_duplicate,
+            "linkUnverified": bool(candidate.get("linkUnverified")),
+            "mayNotBeInternship": not is_internship,
+            "isInternshipPosting": is_internship,
+            "confidence": candidate.get("confidence"),
+        }
+        db.add(OpportunityRecord(id=opportunity_id, status="Pending Review", data=data))
+        db.add(ApprovalEvent(
+            id=f"{opportunity_id}:imported",
+            opportunity_id=opportunity_id,
+            action="imported_from_web_search",
+            actor=account.id,
+        ))
+        run.imported_count += 1
+        candidate["alreadyImported"] = True
+        run.results = list(run.results)
+        run.results[payload.result_index] = candidate
+        db.commit()
+        return {"duplicate": False, "opportunity": data, "status": "Pending Review"}
 
 
 @app.post("/api/v1/opportunities", status_code=201)
@@ -2229,6 +2856,593 @@ def respond(student_id: str, opportunity_id: str, payload: ResponsePayload, acco
         item.response = payload.response
         db.commit()
         return {"saved": True, "response": item.response}
+
+
+LEARNING_PROGRAMMES = (
+    "Software Engineering",
+    "Artificial Intelligence",
+    "Information Technology",
+    "Data Science/Analytics",
+)
+LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai")
+LEARNING_CATEGORIES = ("videos", "news", "events", "guides", "skills")
+LEARNING_EVENT_TYPES = ("apu_in_person", "city_in_person", "online_live", "online_self_paced")
+LEARNING_APU_VENUE_TYPES = ("auditorium", "classroom", "computer_lab", "other")
+
+
+def _clean_learning_resource(resource: dict[str, Any]) -> dict[str, Any]:
+    title = str(resource.get("title") or "").strip()
+    category = str(resource.get("category") or "").strip()
+    if not title or len(title) > 180:
+        raise HTTPException(422, "Add a title up to 180 characters")
+    if category not in LEARNING_CATEGORIES:
+        raise HTTPException(422, "Choose a supported resource category")
+
+    programmes = resource.get("programmes", [])
+    locations = resource.get("locations", [])
+    skills = resource.get("skills", [])
+    if not isinstance(programmes, list) or not programmes or any(value not in LEARNING_PROGRAMMES for value in programmes):
+        raise HTTPException(422, "Choose at least one valid programme")
+    if not isinstance(locations, list) or not locations or any(value not in LEARNING_LOCATIONS for value in locations):
+        raise HTTPException(422, "Choose at least one valid location")
+    if not isinstance(skills, list) or len(skills) > 30 or any(not isinstance(value, str) for value in skills):
+        raise HTTPException(422, "Enter up to 30 skill tags")
+
+    cleaned = {
+        "title": title,
+        "category": category,
+        "description": str(resource.get("description") or "").strip()[:5000],
+        "sourceDescription": str(resource.get("sourceDescription") or "").strip()[:2000],
+        "sourceName": str(resource.get("sourceName") or "APU Career Centre").strip()[:200],
+        "sourceUrl": str(resource.get("sourceUrl") or "").strip()[:2048],
+        "imageUrl": str(resource.get("imageUrl") or "").strip()[:2048],
+        "imageAlt": str(resource.get("imageAlt") or "").strip()[:200],
+        "programmes": list(dict.fromkeys(programmes)),
+        "locations": list(dict.fromkeys(locations)),
+        "skills": list(dict.fromkeys(value.strip() for value in skills if value.strip()))[:30],
+        "eventType": str(resource.get("eventType") or "").strip(),
+        "eventCity": str(resource.get("eventCity") or "").strip(),
+        "venueType": str(resource.get("venueType") or "").strip(),
+        "eventDate": str(resource.get("eventDate") or "").strip(),
+        "eventEndDate": str(resource.get("eventEndDate") or "").strip(),
+        "startTime": str(resource.get("startTime") or "").strip(),
+        "endTime": str(resource.get("endTime") or "").strip(),
+        "timezone": str(resource.get("timezone") or "Asia/Kuala_Lumpur").strip()[:80],
+        "venueName": str(resource.get("venueName") or "").strip()[:200],
+        "building": str(resource.get("building") or "").strip()[:160],
+        "room": str(resource.get("room") or "").strip()[:160],
+        "address": str(resource.get("address") or "").strip()[:500],
+        "onlineUrl": str(resource.get("onlineUrl") or "").strip()[:2048],
+        "organizer": str(resource.get("organizer") or "").strip()[:200],
+        "registrationUrl": str(resource.get("registrationUrl") or "").strip()[:2048],
+        "evergreen": bool(resource.get("evergreen", False)),
+    }
+    for key in ("sourceUrl", "onlineUrl", "registrationUrl"):
+        value = cleaned[key]
+        if value and urlparse(value).scheme not in {"http", "https"}:
+            raise HTTPException(422, f"{key} must use an http or https URL")
+    if cleaned["imageUrl"] and not (
+        re.fullmatch(r"/learning-resource-images/[a-f0-9]{32}\.(?:png|jpg|webp)", cleaned["imageUrl"], re.IGNORECASE)
+        or urlparse(cleaned["imageUrl"]).scheme in {"http", "https"}
+    ):
+        raise HTTPException(422, "Choose a supported uploaded image or a valid https image URL")
+    if category == "events":
+        if cleaned["eventType"] not in LEARNING_EVENT_TYPES:
+            raise HTTPException(422, "Choose an event or course format")
+        if cleaned["eventType"] in {"apu_in_person", "city_in_person", "online_live"} and not cleaned["eventDate"]:
+            raise HTTPException(422, "Add the event date")
+        if cleaned["eventType"] == "apu_in_person" and (cleaned["venueType"] not in LEARNING_APU_VENUE_TYPES or not cleaned["room"]):
+            raise HTTPException(422, "Choose an APU venue type and enter its room or venue number")
+        if cleaned["eventType"] == "apu_in_person":
+            if cleaned["eventCity"] not in LEARNING_LOCATIONS or cleaned["venueType"] not in LEARNING_APU_VENUE_TYPES or not cleaned["room"]:
+                raise HTTPException(422, "Choose an APU campus city, venue type, and room or venue number")
+            if set(cleaned["locations"]) != {cleaned["eventCity"]}:
+                raise HTTPException(422, "An APU campus event should target the selected campus city only")
+        if cleaned["eventType"] == "city_in_person" and (cleaned["eventCity"] not in LEARNING_LOCATIONS or not (cleaned["address"] or cleaned["venueName"])):
+            raise HTTPException(422, "Add the city venue or address")
+        if cleaned["eventType"] == "city_in_person" and set(cleaned["locations"]) != {cleaned["eventCity"]}:
+            raise HTTPException(422, "A city event should target the selected event city only")
+        if cleaned["eventType"] in {"online_live", "online_self_paced"} and not cleaned["onlineUrl"]:
+            raise HTTPException(422, "Add the online course or joining link")
+    return cleaned
+
+
+def _learning_resource_result(item: LearningResource) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "status": item.status,
+        "createdBy": item.created_by,
+        "createdAt": item.created_at.isoformat(),
+        "updatedAt": item.updated_at.isoformat(),
+        **item.data,
+    }
+
+
+@app.post("/api/v1/admin/learning-resources/discover/youtube")
+def discover_youtube_learning_resources(
+    payload: YouTubeResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Search public YouTube videos and return candidates for staff review."""
+    if payload.programme not in LEARNING_PROGRAMMES:
+        raise HTTPException(422, "Choose one of the supported programmes")
+    if payload.location not in LEARNING_LOCATIONS:
+        raise HTTPException(422, "Choose one of the supported locations")
+    api_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(503, "YouTube search is not configured. Add YOUTUBE_API_KEY to backend/.env and restart the backend.")
+
+    topic = re.sub(r"\s+", " ", payload.topic).strip()
+    query = " ".join(part for part in (payload.programme, payload.location, topic, "tutorial OR career skills") if part)
+    params = urlencode({
+        "part": "snippet",
+        "type": "video",
+        "q": query,
+        "maxResults": 8,
+        "order": "relevance",
+        "safeSearch": "strict",
+        "key": api_key,
+    })
+    request = urllib_request.Request(
+        f"https://www.googleapis.com/youtube/v3/search?{params}",
+        headers={"Accept": "application/json", "User-Agent": "APU-NEXT-Learning-Resources/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib_request.urlopen(request, timeout=12) as response:
+            data = json.loads(response.read(1_000_000))
+    except urllib_error.HTTPError as error:
+        try:
+            error_data = json.loads(error.read(4096))
+            message = error_data.get("error", {}).get("message", "") if isinstance(error_data, dict) else ""
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            message = ""
+        LOGGER.warning("YouTube resource search failed with HTTP %s.", error.code)
+        raise HTTPException(502, message or f"YouTube returned HTTP {error.code}.") from error
+    except (urllib_error.URLError, TimeoutError, OSError, json.JSONDecodeError) as error:
+        LOGGER.warning("YouTube resource search could not reach the provider: %s", type(error).__name__)
+        raise HTTPException(502, "YouTube could not be reached. Try again shortly.") from error
+
+    candidates = []
+    for item in data.get("items", []):
+        snippet = item.get("snippet") or {}
+        video_id = (item.get("id") or {}).get("videoId")
+        if not video_id:
+            continue
+        thumbnails = snippet.get("thumbnails") or {}
+        thumbnail = (thumbnails.get("high") or thumbnails.get("medium") or thumbnails.get("default") or {}).get("url", "")
+        candidates.append({
+            "videoId": video_id,
+            "title": str(snippet.get("title") or "")[:180],
+            "description": str(snippet.get("description") or "")[:1000],
+            "channelTitle": str(snippet.get("channelTitle") or "")[:200],
+            "publishedAt": snippet.get("publishedAt"),
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "thumbnailUrl": thumbnail,
+        })
+    summary_error = None
+    summaries_by_id: dict[str, str] = {}
+    if candidates:
+        summary_schema = {
+            "type": "OBJECT",
+            "properties": {
+                "summaries": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "videoId": {"type": "STRING"},
+                            "sentence": {"type": "STRING"},
+                        },
+                        "required": ["videoId", "sentence"],
+                    },
+                },
+            },
+            "required": ["summaries"],
+        }
+        prompt = (
+            "Write exactly one clear, student-facing sentence for each YouTube video. "
+            "Use only the supplied title and description. Describe what a student may learn, "
+            "without claiming to have watched the video or inventing details. Keep each sentence "
+            "under 30 words. Preserve every videoId exactly and return one summary per input. "
+            "If the source details are too vague, say only what the title supports.\n\n"
+            + json.dumps([
+                {"videoId": item["videoId"], "title": item["title"], "description": item["description"]}
+                for item in candidates
+            ], ensure_ascii=False)
+        )
+        try:
+            generated = web_search_discovery._gemini_json(prompt, summary_schema)
+            parsed = YouTubeSummaryBatch.model_validate(generated)
+            candidate_ids = {item["videoId"] for item in candidates}
+            for item in parsed.summaries:
+                if item.videoId not in candidate_ids:
+                    continue
+                sentence = re.sub(r"\s+", " ", item.sentence).strip()
+                boundary = re.search(r"[.!?](?:\s|$)", sentence)
+                if boundary:
+                    sentence = sentence[:boundary.start() + 1].strip()
+                elif sentence:
+                    sentence += "."
+                summaries_by_id[item.videoId] = sentence[:320]
+            if len(summaries_by_id) != len(candidates):
+                summary_error = "Gemini summarized some videos only; original descriptions remain available."
+        except (web_search_discovery.DiscoveryError, ValidationError) as error:
+            LOGGER.warning("Gemini video summary generation failed: %s", type(error).__name__)
+            summary_error = "Gemini summaries are unavailable right now; original descriptions are shown instead."
+
+    for item in candidates:
+        item["summary"] = summaries_by_id.get(item["videoId"], "")
+
+    return {
+        "provider": "YouTube Data API v3",
+        "programme": payload.programme,
+        "location": payload.location,
+        "query": query,
+        "summaryError": summary_error,
+        "results": candidates,
+    }
+
+
+@app.post("/api/v1/admin/learning-resources/discover/news")
+def discover_news_learning_resources(
+    payload: NewsResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Search every internal relevance track locally, then use global sources to fill gaps."""
+    if payload.programme not in LEARNING_PROGRAMMES:
+        raise HTTPException(422, "Choose one of the supported programmes")
+    if payload.location not in LEARNING_LOCATIONS:
+        raise HTTPException(422, "Choose one of the supported locations")
+
+    location_config = {
+        "Kuala Lumpur": ("Malaysia", (
+            "mdec.my", "digital.gov.my", "mydigital.gov.my", "gov.my", "talentcorp.com.my",
+            "digitalnewsasia.com", "theedgemalaysia.com", "bernama.com", "e27.co", "techinasia.com",
+        )),
+        "Singapore": ("Singapore", (
+            "tech.gov.sg", "imda.gov.sg", "gov.sg", "sginnovate.com", "sgtech.org.sg",
+            "channelnewsasia.com", "straitstimes.com", "e27.co", "techinasia.com",
+        )),
+        "Riyadh": ("Saudi Arabia", (
+            "mcit.gov.sa", "sdaia.gov.sa", "spa.gov.sa", "vision2030.gov.sa", "monshaat.gov.sa",
+            "arabnews.com", "saudigazette.com.sa", "magnitt.com", "techinasia.com",
+        )),
+        "Dubai": ("United Arab Emirates", (
+            "digitaldubai.ae", "ai.gov.ae", "wam.ae", "dubaifuture.ae", "u.ae", "mohre.gov.ae",
+            "thenationalnews.com", "gulfnews.com", "arabianbusiness.com", "magnitt.com",
+        )),
+    }
+    country, country_domains = location_config[payload.location]
+    # Global list includes official research/company updates and newsletters with public web editions.
+    global_domains = (
+        "tldr.tech", "lastweekin.ai", "importai.substack.com", "jack-clark.net", "ben-evans.com", "a16z.com",
+        "openai.com", "deepmind.google", "ai.google", "microsoft.com", "nvidia.com",
+        "anthropic.com", "technologyreview.com", "theverge.com", "techcrunch.com", "hbr.org",
+    )
+    category_terms = (
+        ("Hiring & internships", "internship co-op hiring early career recruitment graduate hiring trends"),
+        ("Skills & technology trends", "technology skills trends tools emerging technology skills in demand"),
+        ("Local industry updates", "local technology industry digital economy market update employers"),
+        ("Career advice", "career advice student job applications CV interview early career guidance"),
+    )
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=3)
+    start_date, end_date = cutoff.date().isoformat(), now.date().isoformat()
+    topic = re.sub(r"\s+", " ", payload.topic).strip()
+    provider = web_search_discovery.ExaProvider()
+    run_id = f"learn-search-{uuid.uuid4().hex[:24]}"
+    queries: list[dict[str, Any]] = []
+    category_attempts: list[dict[str, Any]] = []
+    raw_results: list[dict[str, Any]] = []
+    filtered_out: list[dict[str, Any]] = []
+    errors: list[str] = []
+    configuration_failed = False
+    kept_by_category: dict[str, list[dict[str, Any]]] = {category: [] for category, _ in category_terms}
+    seen_urls: set[str] = set()
+
+    def within_window(raw_date: Any) -> bool:
+        if not raw_date:
+            return False
+        if isinstance(raw_date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date.strip()):
+            try:
+                return cutoff.date() <= date.fromisoformat(raw_date.strip()) <= now.date()
+            except ValueError:
+                return False
+        try:
+            parsed = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return cutoff <= parsed.astimezone(timezone.utc) <= now
+        except (TypeError, ValueError):
+            return False
+
+    relevance_schema = {
+        "type": "OBJECT",
+        "properties": {"items": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+            "index": {"type": "INTEGER"}, "relevant": {"type": "BOOLEAN"},
+            "reason": {"type": "STRING"}, "sentence": {"type": "STRING"},
+        }, "required": ["index", "relevant", "reason", "sentence"]}}},
+        "required": ["items"],
+    }
+
+    def search_track(category: str, terms: str, scope: str) -> list[dict[str, Any]]:
+        domains = country_domains if scope == "country" else global_domains
+        selected_country = country.lower() if scope == "country" else None
+        search_location = payload.location if scope == "country" else "global"
+        query = " ".join(part for part in (payload.programme, search_location, topic, terms) if part)
+        if scope == "global":
+            query += " newsletter industry insights"
+        queries.append({"query": query, "scope": scope, "category": category})
+        found = provider.search(query, include_domains=domains, start_date=start_date, end_date=end_date, country=selected_country)
+        dated: list[dict[str, Any]] = []
+        for item in found:
+            if not item.get("url"):
+                continue
+            compact = {
+                "title": str(item.get("title") or "")[:240],
+                "snippet": str(item.get("snippet") or "")[:1200],
+                "url": str(item.get("url") or ""),
+                "publishedDate": item.get("published_date"),
+                "provider": "Exa",
+                "scope": scope,
+                "category": category,
+            }
+            raw_results.append(compact)
+            if not item.get("published_date"):
+                filtered_out.append({**compact, "reason": "Publication date is missing."})
+            elif not within_window(item.get("published_date")):
+                filtered_out.append({**compact, "reason": "Published outside the last three days."})
+            else:
+                dated.append(item)
+        if len(dated) > 8:
+            for item in dated[8:]:
+                filtered_out.append({
+                    "title": str(item.get("title") or "")[:240],
+                    "snippet": str(item.get("snippet") or "")[:1200],
+                    "url": str(item.get("url") or ""),
+                    "publishedDate": item.get("published_date"),
+                    "category": category,
+                    "scope": scope,
+                    "reason": "The per-category review cap was reached.",
+                })
+        dated = dated[:8]
+        if not dated:
+            category_attempts.append({"category": category, "scope": scope, "rawCount": len(found), "datedCount": 0, "keptCount": 0})
+            return []
+
+        metadata, _ = provider.fetch_resource_metadata([str(item["url"]) for item in dated if item.get("url")])
+        records: list[dict[str, Any]] = []
+        for item in dated:
+            url = str(item.get("url") or "")
+            page = metadata.get(url, {})
+            published = item.get("published_date") or page.get("published_date")
+            if not within_window(published):
+                filtered_out.append({"title": str(item.get("title") or ""), "snippet": str(item.get("snippet") or "")[:1200], "url": url, "publishedDate": published, "category": category, "scope": scope, "reason": "Publication date could not be confirmed within the last three days."})
+                continue
+            title = str(item.get("title") or "")[:180]
+            records.append({
+                "title": title, "description": "",
+                "sourceDescription": str(page.get("text") or item.get("snippet") or "")[:2000],
+                "sourceName": urlparse(url).netloc.removeprefix("www."), "sourceUrl": url,
+                "imageUrl": str(page.get("image") or ""), "imageAlt": title,
+                "publishedAt": published, "author": page.get("author") or "",
+                "snippet": str(item.get("snippet") or "")[:500], "provider": "Exa", "sourceScope": scope,
+            })
+        if not records:
+            category_attempts.append({"category": category, "scope": scope, "rawCount": len(found), "datedCount": len(dated), "keptCount": 0})
+            return []
+
+        prompt = (
+            f"Evaluate items for internal relevance track {category}. Programme={payload.programme}; selected city={payload.location}; source search scope={scope}. "
+            "Keep results only when their main subject fits this track and offers a concrete, useful takeaway for students or interns. "
+            "Exclude routine company partnerships, promotional releases, and corporate announcements without a student benefit. "
+            "Write a short reason and one factual student-facing sentence under 30 words for each item. Use only supplied title and page text. "
+            "Return each index exactly once, marking relevant true or false; do not invent facts.\n\n"
+            + json.dumps([{"index": index, "title": item["title"], "text": item["sourceDescription"][:1200]} for index, item in enumerate(records)], ensure_ascii=False)
+        )
+        parsed = NewsRelevanceBatch.model_validate(web_search_discovery._gemini_json(prompt, relevance_schema))
+        decisions = {item.index: item for item in parsed.items}
+        kept: list[dict[str, Any]] = []
+        for index, item in enumerate(records):
+            decision = decisions.get(index)
+            if not decision or not decision.relevant:
+                filtered_out.append({"title": item["title"], "snippet": item["snippet"], "url": item["sourceUrl"], "publishedDate": item["publishedAt"], "category": category, "scope": scope, "reason": decision.reason if decision else "Gemini did not confirm category relevance."})
+                continue
+            canonical_url = web_search_discovery._normalise_url(item["sourceUrl"])
+            if canonical_url in seen_urls:
+                filtered_out.append({"title": item["title"], "snippet": item["snippet"], "url": item["sourceUrl"], "publishedDate": item["publishedAt"], "category": category, "scope": scope, "reason": "Duplicate URL already found in another category search."})
+                continue
+            seen_urls.add(canonical_url)
+            sentence = re.sub(r"\s+", " ", decision.sentence).strip()
+            boundary = re.search(r"[.!?](?:\s|$)", sentence)
+            if boundary:
+                sentence = sentence[:boundary.start() + 1].strip()
+            elif sentence:
+                sentence += "."
+            item["description"] = sentence[:320]
+            kept.append(item)
+        category_attempts.append({"category": category, "scope": scope, "rawCount": len(found), "datedCount": len(dated), "keptCount": len(kept)})
+        return kept
+
+    # Local matches from every track are combined. Global search runs only for tracks that
+    # returned no locally qualified results, keeping regional content as the priority.
+    for category, terms in category_terms:
+        try:
+            kept_by_category[category] = search_track(category, terms, "country")
+        except web_search_discovery.DiscoveryConfigurationError as error:
+            errors.append(str(error))
+            configuration_failed = True
+            break
+        except (web_search_discovery.DiscoveryError, ValidationError) as error:
+            errors.append(f"Country {category} search failed: {str(error)[:220]}")
+            category_attempts.append({"category": category, "scope": "country", "error": type(error).__name__})
+
+    if not configuration_failed:
+        for category, terms in category_terms:
+            if kept_by_category[category]:
+                continue
+            try:
+                kept_by_category[category] = search_track(category, terms, "global_fallback")
+            except web_search_discovery.DiscoveryConfigurationError as error:
+                errors.append(str(error))
+                configuration_failed = True
+                break
+            except (web_search_discovery.DiscoveryError, ValidationError) as error:
+                errors.append(f"Global {category} search failed: {str(error)[:220]}")
+                category_attempts.append({"category": category, "scope": "global_fallback", "error": type(error).__name__})
+
+    results = [item for category, _ in category_terms for item in kept_by_category[category]]
+    source_scopes = {item.get("sourceScope") for item in results}
+    source_scope = "mixed" if source_scopes == {"country", "global_fallback"} else ("global_fallback" if source_scopes == {"global_fallback"} else "country")
+    run = LearningResourceDiscoveryRun(
+        id=run_id, actor_id=account.id, programme=payload.programme, location=payload.location, topic=topic,
+        queries=queries, category_attempts=category_attempts, raw_results=raw_results,
+        filtered_out=filtered_out, results=results, errors=errors,
+        started_at=now.replace(tzinfo=None), completed_at=datetime.utcnow(),
+    )
+    with Session(engine) as db:
+        db.add(run)
+        db.commit()
+    return {
+        "runId": run_id, "provider": "Exa", "programme": payload.programme,
+        "location": payload.location, "sourceScope": source_scope, "searchesUsed": len(queries),
+        "cutoff": cutoff.isoformat(), "results": results,
+        "error": errors[0] if errors and not results else None,
+    }
+
+
+@app.get("/api/v1/admin/learning-resources/discovery-runs")
+def recent_learning_resource_discovery_runs(
+    limit: int = Query(default=2, ge=1, le=20),
+    account: Account = Depends(require_role("admin")),
+) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        runs = db.scalars(
+            select(LearningResourceDiscoveryRun)
+            .where(LearningResourceDiscoveryRun.actor_id == account.id)
+            .order_by(LearningResourceDiscoveryRun.started_at.desc())
+            .limit(limit)
+        ).all()
+        return [{
+            "id": run.id, "programme": run.programme, "location": run.location, "topic": run.topic,
+            "queries": run.queries or [], "categoryAttempts": run.category_attempts or [],
+            "rawResults": run.raw_results or [], "filteredOut": run.filtered_out or [],
+            "results": run.results or [], "errors": run.errors or [],
+            "startedAt": run.started_at.isoformat(), "completedAt": run.completed_at.isoformat() if run.completed_at else None,
+        } for run in runs]
+
+
+@app.get("/api/v1/admin/learning-resources")
+def admin_learning_resources(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        items = db.scalars(select(LearningResource).order_by(LearningResource.updated_at.desc())).all()
+        return [_learning_resource_result(item) for item in items]
+
+
+@app.post("/api/v1/admin/learning-resources", status_code=201)
+def create_learning_resource(payload: LearningResourcePayload, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    data = _clean_learning_resource(payload.resource)
+    if payload.status == "Pending Review" and not data["imageUrl"]:
+        raise HTTPException(422, "Add a cover image before submitting a resource for review")
+    resource = LearningResource(
+        id=f"learn-{uuid.uuid4().hex[:18]}",
+        status=payload.status,
+        data=data,
+        created_by=account.id,
+    )
+    with Session(engine) as db:
+        db.add(resource)
+        db.commit()
+        db.refresh(resource)
+        return _learning_resource_result(resource)
+
+
+@app.post("/api/v1/admin/learning-resources/images")
+async def upload_learning_resource_image(file: UploadFile = File(...), account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    content = await file.read(5 * 1024 * 1024 + 1)
+    if not content:
+        raise HTTPException(422, "Choose an image file")
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Resource images must be 5 MB or smaller")
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        extension = "png"
+    elif content.startswith(b"\xff\xd8\xff"):
+        extension = "jpg"
+    elif len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        extension = "webp"
+    else:
+        raise HTTPException(415, "Use a PNG, JPEG, or WebP image")
+    filename = f"{uuid.uuid4().hex}.{extension}"
+    (LEARNING_RESOURCE_IMAGE_DIR / filename).write_bytes(content)
+    return {"imageUrl": f"/learning-resource-images/{filename}", "fileName": filename, "size": len(content)}
+
+
+@app.put("/api/v1/admin/learning-resources/{resource_id}")
+def update_learning_resource(resource_id: str, payload: LearningResourcePayload, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    data = _clean_learning_resource(payload.resource)
+    if payload.status == "Pending Review" and not data["imageUrl"]:
+        raise HTTPException(422, "Add a cover image before submitting a resource for review")
+    with Session(engine) as db:
+        resource = db.get(LearningResource, resource_id)
+        if not resource:
+            raise HTTPException(404, "Learning resource not found")
+        resource.data = data
+        resource.status = payload.status
+        resource.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(resource)
+        return _learning_resource_result(resource)
+
+
+@app.put("/api/v1/admin/learning-resources/{resource_id}/status")
+def update_learning_resource_status(resource_id: str, payload: LearningResourceStatusPayload, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    with Session(engine) as db:
+        resource = db.get(LearningResource, resource_id)
+        if not resource:
+            raise HTTPException(404, "Learning resource not found")
+        allowed_transitions = {
+            "Draft": {"Pending Review"},
+            "Pending Review": {"Draft", "Published", "Hidden"},
+            "Published": {"Draft", "Hidden"},
+            "Hidden": {"Draft"},
+        }
+        if payload.status not in allowed_transitions.get(resource.status, set()):
+            raise HTTPException(409, f"A resource in {resource.status} cannot be moved to {payload.status}")
+        if payload.status in {"Pending Review", "Published"} and not resource.data.get("imageUrl"):
+            raise HTTPException(422, "Add a cover image before submitting or publishing a resource")
+        resource.status = payload.status
+        resource.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(resource)
+        return _learning_resource_result(resource)
+
+
+@app.delete("/api/v1/admin/learning-resources/{resource_id}")
+def delete_learning_resource(resource_id: str, account: Account = Depends(require_role("admin"))) -> dict[str, bool]:
+    with Session(engine) as db:
+        resource = db.get(LearningResource, resource_id)
+        if not resource:
+            raise HTTPException(404, "Learning resource not found")
+        if resource.status != "Draft":
+            raise HTTPException(409, "Only drafts can be permanently deleted. Move this resource to Draft first.")
+        db.delete(resource)
+        db.commit()
+        return {"deleted": True}
+
+
+@app.get("/api/v1/learning-resources")
+def student_learning_resources(account: Account = Depends(require_role("student"))) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        items = db.scalars(
+            select(LearningResource)
+            .where(LearningResource.status == "Published")
+            .order_by(LearningResource.updated_at.desc())
+        ).all()
+        return [
+            {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), **item.data}
+            for item in items
+        ]
 
 
 @app.get("/api/v1/admin/dashboard/stats")

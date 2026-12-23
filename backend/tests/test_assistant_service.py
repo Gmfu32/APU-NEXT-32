@@ -1,14 +1,8 @@
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 from app import assistant_service
 
 
-@unittest.skipUnless(
-    assistant_service.CORPUS_PATH.is_file(),
-    "APU-specific source corpus is intentionally excluded from the public repository",
-)
 class AssistantAnswerTests(unittest.TestCase):
     def answer(self, question: str) -> tuple[str, str, list[dict[str, object]]]:
         contexts = (
@@ -130,23 +124,6 @@ class AssistantAnswerTests(unittest.TestCase):
         self.assertEqual(mode, "attachment_review")
         self.assertIn("automated quality review", answer)
         self.assertNotIn("Gemini", answer)
-
-
-class AssistantMissingCorpusTests(unittest.TestCase):
-    def test_missing_corpus_returns_a_safe_knowledge_gap(self) -> None:
-        question = "What is the current internship deadline for my programme?"
-        missing_path = Path("missing-test-corpus.json")
-        with patch.object(assistant_service, "CORPUS_PATH", missing_path):
-            assistant_service.load_corpus.cache_clear()
-            try:
-                contexts = assistant_service.retrieve_context(question)
-                answer, mode = assistant_service.answer_question(question, contexts, [])
-            finally:
-                assistant_service.load_corpus.cache_clear()
-
-        self.assertEqual(contexts, [])
-        self.assertEqual(mode, "knowledge_gap")
-        self.assertIn("not configured", answer)
 
 
 if __name__ == "__main__":

@@ -4,11 +4,14 @@ export type StudentPageId =
   | 'dashboard'
   | 'profile'
   | 'opportunities'
+  | 'my-applications'
   | 'career-fair'
   | 'scholarships'
   | 'student-package'
   | 'interview-practice'
   | 'career-guidance'
+  | 'career-guidance-support'
+  | 'career-guidance-requests'
   | 'internship-reports'
   | 'mentor-booking'
   | 'workshops'
@@ -23,9 +26,7 @@ export type StudentPageId =
   | 'ai-assistant'
   | 'notifications'
   | 'settings'
-  | 'help-support'
-  | 'messages'
-  | 'posts';
+  | 'help-support';
 
 export type EmployerPageId =
   | 'emp-dashboard'
@@ -34,7 +35,6 @@ export type EmployerPageId =
   | 'emp-manage-opportunities'
   | 'emp-applications'
   | 'emp-career-fair'
-  | 'emp-messages'
   | 'emp-settings'
   | 'emp-help-support';
 
@@ -42,8 +42,10 @@ export type AdminPageId =
   | 'adm-dashboard'
   | 'adm-company-approvals'
   | 'adm-opportunity-approvals'
+  | 'adm-opportunities-discovery'
   | 'adm-careerjet-discovery'
   | 'adm-career-requests'
+  | 'adm-learning-resources'
   | 'adm-student-directory'
   | 'adm-alumni-verification'
   | 'adm-career-fair'
@@ -53,8 +55,6 @@ export type AdminPageId =
   | 'adm-analytics'
   | 'adm-content'
   | 'adm-settings'
-  | 'adm-messages'
-  | 'adm-posts'
   | 'adm-help-support';
 
 export type AnyPageId = StudentPageId | EmployerPageId | AdminPageId;
@@ -84,6 +84,26 @@ export interface StudentExperience {
   organization: string;
   period: string;
   summary: string;
+  employmentType?: string;
+  location?: string;
+  workArrangement?: string;
+  startDate?: string;
+  endDate?: string;
+  currentlyWorking?: boolean;
+}
+
+export interface StudentEducation {
+  id: string;
+  institution: string;
+  qualification: string;
+  period: string;
+  grade: string;
+  programme?: string;
+  location?: string;
+  startDate?: string;
+  endDate?: string;
+  currentlyStudying?: boolean;
+  description?: string;
 }
 
 export interface StudentProfile {
@@ -105,12 +125,13 @@ export interface StudentProfile {
   internshipAvailability: string;
   internshipStartDate?: string;
   internshipEndDate?: string;
+  internshipPlacementPeriod?: string;
   openToMatches?: boolean;
   cvFileName: string | null;
   cvUpdatedDate: string | null;
   projects: StudentProject[];
   certifications: { id: string; name: string; issuer: string; date: string }[];
-  education: { id: string; institution: string; qualification: string; period: string; grade: string }[];
+  education: StudentEducation[];
   workExperience: StudentExperience[];
 }
 

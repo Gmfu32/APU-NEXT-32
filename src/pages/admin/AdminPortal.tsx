@@ -1,18 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BriefcaseBusiness, CalendarDays, Check, ClipboardCheck, ClipboardList, Download, ExternalLink, Mail, MapPin, MessageSquare, Plus, Users, Building2, X } from 'lucide-react';
+import { BriefcaseBusiness, CalendarDays, Check, ClipboardCheck, ClipboardList, ExternalLink, MapPin, MessageSquare, Plus, Users, Building2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AdminPageId, Opportunity, StudentProfile } from '../../types';
 import { getStrongMatches } from '../../services/matching';
 import { API_CONFIG, apiRequest } from '../../services/apiClient';
 import { AdminRecordDetail } from './AdminRecordDetail';
-import { CareerjetDiscoveryPage } from './CareerjetDiscoveryPage';
+import { OpportunitiesDiscoveryPage } from './OpportunitiesDiscoveryPage';
+import { LearningResourcesPage } from './LearningResourcesPage';
+import { Button, StatePanel } from '../../components/common/ui';
 
 interface AdminPortalProps {
   page: AdminPageId;
 }
 
 type MatchRow = { id: string; name: string; programme: string; matchedSkills: string[]; score: number; response: string | null };
-type CareerRequest = { id: string; requestType: 'cv_review' | 'mock_interview' | 'event_interest'; data: { name?: string; email?: string; programme?: string; details?: string; interviewerType?: string; interviewerName?: string; preferredTime?: string; emailStatus?: string; emailRecipients?: string[] }; fileName?: string | null; hasAttachment?: boolean; createdAt: string; status: string };
 type InternshipReport = { id: string; studentId: string; studentName?: string; studentEmail?: string; phase: 'part1' | 'part2'; status: string; note: string; reviewerComment: string; updatedAt: string; files: Array<{ id: string; requirementId: string; fileName: string; status: string; reviewerComment: string }> };
 type AdminDashboardStats = { students: number; employers: number; vacancies: number };
 type DashboardUser = { id: string; name: string; role: string; email: string };
@@ -38,16 +39,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   const [applicationUrl, setApplicationUrl] = useState('');
   const [databaseMatches, setDatabaseMatches] = useState<Record<string, MatchRow[]>>({});
   const [pendingEmployerListings, setPendingEmployerListings] = useState<Opportunity[]>([]);
+  const [pendingListingsLoading, setPendingListingsLoading] = useState(false);
+  const [pendingListingsError, setPendingListingsError] = useState('');
+  const [pendingListingsReloadKey, setPendingListingsReloadKey] = useState(0);
   const [expandedListingId, setExpandedListingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const [careerRequests, setCareerRequests] = useState<CareerRequest[]>([]);
-  const [requestTypeFilter, setRequestTypeFilter] = useState<CareerRequest['requestType']>('mock_interview');
   const [internshipReports, setInternshipReports] = useState<InternshipReport[]>([]);
+  const [internshipReportsLoading, setInternshipReportsLoading] = useState(false);
+  const [internshipReportsError, setInternshipReportsError] = useState('');
+  const [internshipReportsReloadKey, setInternshipReportsReloadKey] = useState(0);
   const [reportComments, setReportComments] = useState<Record<string, string>>({});
   const [dashboardStats, setDashboardStats] = useState<AdminDashboardStats>({ students: 0, employers: 0, vacancies: 0 });
   const [dashboardUsers, setDashboardUsers] = useState<DashboardUser[]>([]);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState('');
+  const [dashboardReloadKey, setDashboardReloadKey] = useState(0);
   const [dashboardView, setDashboardView] = useState<'students' | 'employers' | 'vacancies' | null>(null);
   const [employerRecords, setEmployerRecords] = useState<EmployerRecord[]>([]);
+  const [employerRecordsLoading, setEmployerRecordsLoading] = useState(false);
+  const [employerRecordsError, setEmployerRecordsError] = useState('');
+  const [employerRecordsReloadKey, setEmployerRecordsReloadKey] = useState(0);
   const [companyFilter, setCompanyFilter] = useState<'All' | EmployerRecord['approvalStatus']>('All');
   const [companyListingFilters, setCompanyListingFilters] = useState<Record<string, 'All' | 'Pending Review' | 'Approved' | 'Rejected'>>({});
   const [selectedRecord, setSelectedRecord] = useState<{ kind: 'student' | 'company' | 'vacancy'; id: string } | null>(null);
@@ -71,18 +82,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   }, [opportunities, matchResponses, studentProfile]);
 
   useEffect(() => {
-    if (API_CONFIG.useMockData) return;
+    if (API_CONFIG.useMockData || page !== 'adm-opportunity-approvals') return;
     let mounted = true;
-    void apiRequest<Opportunity[]>('/admin/opportunities/pending').then(({ data }) => { if (mounted) setPendingEmployerListings(data); }).catch(() => { if (mounted) setPendingEmployerListings([]); });
+    setPendingListingsLoading(true);
+    setPendingListingsError('');
+    void apiRequest<Opportunity[]>('/admin/opportunities/pending')
+      .then(({ data }) => { if (mounted) setPendingEmployerListings(data); })
+      .catch(error => {
+        if (!mounted) return;
+        const message = error instanceof Error ? error.message : 'Pending listings could not be loaded';
+        setPendingListingsError(message);
+        showToast(message);
+      })
+      .finally(() => { if (mounted) setPendingListingsLoading(false); });
     return () => { mounted = false; };
-  }, [page]);
+  }, [page, pendingListingsReloadKey, showToast]);
 
   useEffect(() => {
     if (API_CONFIG.useMockData || page !== 'adm-company-approvals') return;
+    let mounted = true;
+    setEmployerRecordsLoading(true);
+    setEmployerRecordsError('');
     void apiRequest<EmployerRecord[]>('/admin/employers')
-      .then(({ data }) => setEmployerRecords(data))
-      .catch((error) => showToast(`Could not load company registrations: ${error instanceof Error ? error.message : 'API error'}`));
-  }, [page, showToast]);
+      .then(({ data }) => { if (mounted) setEmployerRecords(data); })
+      .catch((error) => {
+        if (!mounted) return;
+        const message = error instanceof Error ? error.message : 'Company registrations could not be loaded';
+        setEmployerRecordsError(message);
+        showToast(message);
+      })
+      .finally(() => { if (mounted) setEmployerRecordsLoading(false); });
+    return () => { mounted = false; };
+  }, [page, employerRecordsReloadKey, showToast]);
 
   const decideEmployer = async (employer: EmployerRecord, decision: 'approve' | 'reject') => {
     try {
@@ -95,26 +126,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   };
 
   useEffect(() => {
-    if (API_CONFIG.useMockData || page !== 'adm-career-requests') return;
-    let mounted = true;
-    void apiRequest<CareerRequest[]>('/admin/career-guidance/requests')
-      .then(({ data }) => { if (mounted) setCareerRequests(data); })
-      .catch((error) => { if (mounted) showToast(`Could not load career requests: ${error instanceof Error ? error.message : 'API error'}`); });
-    return () => { mounted = false; };
-  }, [page, showToast]);
-
-  useEffect(() => {
     if (API_CONFIG.useMockData || page !== 'adm-internship-monitoring') return;
     let mounted = true;
-    void apiRequest<InternshipReport[]>('/admin/internship-reports').then(({ data }) => { if (mounted) setInternshipReports(data); }).catch(error => {
-      if (mounted) showToast(`Could not load internship reports: ${error instanceof Error ? error.message : 'API error'}`);
-    });
+    setInternshipReportsLoading(true);
+    setInternshipReportsError('');
+    void apiRequest<InternshipReport[]>('/admin/internship-reports')
+      .then(({ data }) => { if (mounted) setInternshipReports(data); })
+      .catch(error => {
+        if (!mounted) return;
+        const message = error instanceof Error ? error.message : 'Internship reports could not be loaded';
+        setInternshipReportsError(message);
+        showToast(message);
+      })
+      .finally(() => { if (mounted) setInternshipReportsLoading(false); });
     return () => { mounted = false; };
-  }, [page, showToast]);
+  }, [page, internshipReportsReloadKey, showToast]);
 
   useEffect(() => {
     if (API_CONFIG.useMockData || page !== 'adm-dashboard') return;
     let mounted = true;
+    setDashboardLoading(true);
+    setDashboardError('');
     void Promise.all([
       apiRequest<AdminDashboardStats>('/admin/dashboard/stats'),
       apiRequest<DashboardUser[]>('/community/users'),
@@ -124,9 +156,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
           setDashboardUsers(usersResult.data);
         }
       })
-      .catch(error => { if (mounted) showToast(`Could not load dashboard statistics: ${error instanceof Error ? error.message : 'API error'}`); });
+      .catch(error => {
+        if (!mounted) return;
+        const message = error instanceof Error ? error.message : 'Dashboard statistics could not be loaded';
+        setDashboardError(message);
+        showToast(message);
+      })
+      .finally(() => { if (mounted) setDashboardLoading(false); });
     return () => { mounted = false; };
-  }, [page, showToast]);
+  }, [page, dashboardReloadKey, showToast]);
 
   const reviewInternshipReport = async (id: string, status: 'Approved' | 'Changes Requested') => {
     try {
@@ -183,19 +221,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     } catch (error) { showToast(`Could not review listing: ${error instanceof Error ? error.message : 'API error'}`); }
   };
 
-  const emailRequest = async (request: CareerRequest) => {
-    try {
-      await apiRequest<{ status: string }>(`/admin/career-guidance/requests/${encodeURIComponent(request.id)}/email`, {
-        method: 'POST',
-        body: JSON.stringify({ action: request.requestType }),
-      });
-      setCareerRequests(current => current.map(item => item.id === request.id ? { ...item, status: 'sent', data: { ...item.data, emailStatus: 'sent' } } : item));
-      showToast(`Email sent to ${request.data.email}.`);
-    } catch (error) {
-      showToast(`Could not send email: ${error instanceof Error ? error.message : 'Email delivery failed'}`);
-    }
-  };
-
   if (selectedRecord) return <AdminRecordDetail
     kind={selectedRecord.kind}
     recordId={selectedRecord.id}
@@ -204,42 +229,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     onOpenVacancy={id => setSelectedRecord({ kind: 'vacancy', id })}
     onOpenStudent={id => setSelectedRecord({ kind: 'student', id })}
   />;
-
-  const downloadRequestCv = async (request: CareerRequest) => {
-    const token = localStorage.getItem('apu_next_access_token');
-    try {
-      const response = await fetch(`${API_CONFIG.baseUrl}/admin/career-guidance/requests/${encodeURIComponent(request.id)}/cv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!response.ok) throw new Error(`Download failed (${response.status})`);
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = request.fileName || 'student-cv';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      showToast(`Could not download CV: ${error instanceof Error ? error.message : 'Download failed'}`);
-    }
-  };
-
-  const viewRequestCv = async (request: CareerRequest) => {
-    const token = localStorage.getItem('apu_next_access_token');
-    try {
-      const response = await fetch(`${API_CONFIG.baseUrl}/admin/career-guidance/requests/${encodeURIComponent(request.id)}/cv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!response.ok) throw new Error(`View failed (${response.status})`);
-      const url = URL.createObjectURL(await response.blob());
-      window.open(url, '_blank', 'noopener,noreferrer');
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (error) {
-      showToast(`Could not view CV: ${error instanceof Error ? error.message : 'View failed'}`);
-    }
-  };
 
   const matchesFor = (opportunity: Opportunity): MatchRow[] => {
     if (!API_CONFIG.useMockData) return databaseMatches[opportunity.id] || [];
@@ -259,7 +248,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     })));
   };
 
-  if (page === 'adm-careerjet-discovery') return <CareerjetDiscoveryPage />;
+  if (page === 'adm-company-approvals' && employerRecordsLoading) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="loading" title="Loading company registrations" description="Fetching employer accounts and their submitted listings." /></div>;
+  if (page === 'adm-company-approvals' && employerRecordsError) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="error" title="Company approvals could not load" description={employerRecordsError} action={<Button onClick={() => setEmployerRecordsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
+  if (page === 'adm-internship-monitoring' && internshipReportsLoading) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="loading" title="Loading internship submissions" description="Fetching reports and supporting documents for review." /></div>;
+  if (page === 'adm-internship-monitoring' && internshipReportsError) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="error" title="Internship submissions could not load" description={internshipReportsError} action={<Button onClick={() => setInternshipReportsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
+  if (page === 'adm-career-requests') return <div aria-label="Career Centre requests" />;
+  if (page === 'adm-learning-resources') return <LearningResourcesPage />;
+  if (page === 'adm-opportunities-discovery' || page === 'adm-careerjet-discovery') return <OpportunitiesDiscoveryPage />;
 
   if (page === 'adm-dashboard') return <div className="mx-auto max-w-4xl space-y-5">
     <section className="relative isolate overflow-hidden rounded-2xl bg-gradient-to-br from-[#0D1526] via-[#152c60] to-blue-700 p-6 text-white shadow-sm sm:p-8">
@@ -272,14 +267,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
         <button type="button" onClick={() => navigate('adm-opportunity-approvals')} className="mt-5 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-blue-800 hover:bg-blue-50">Create or manage listings</button>
       </div>
     </section>
-    <section className="grid gap-4 sm:grid-cols-3">
+    {dashboardLoading ? (
+      <StatePanel kind="loading" title="Loading Career Centre overview" description="Fetching account and vacancy totals." />
+    ) : dashboardError ? (
+      <StatePanel kind="error" title="Dashboard data could not load" description={dashboardError} action={<Button onClick={() => setDashboardReloadKey(key => key + 1)}>Try again</Button>} />
+    ) : <section className="grid gap-4 sm:grid-cols-3">
       {[
         { label: 'Registered students', value: dashboardStats.students, tone: 'text-blue-700', icon: Users, view: 'students' as const },
         { label: 'Registered employers', value: dashboardStats.employers, tone: 'text-emerald-700', icon: Building2, view: 'employers' as const },
         { label: 'Active vacancies', value: dashboardStats.vacancies, tone: 'text-amber-700', icon: BriefcaseBusiness, view: 'vacancies' as const },
       ].map(stat => { const Icon = stat.icon; return <button type="button" key={stat.label} onClick={() => setDashboardView(stat.view)} className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md dark-stat-card"><div className="flex items-center justify-between"><p className="text-sm font-semibold text-slate-600">{stat.label}</p><Icon size={19} className={stat.tone} /></div><p className={`mt-3 text-3xl font-extrabold ${stat.tone}`}>{stat.value}</p><p className="mt-1 text-xs text-slate-500">Click to view details</p></button>; })}
-    </section>
-    {dashboardView && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    </section>}
+    {!dashboardLoading && !dashboardError && dashboardView && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">Dashboard details</p><h2 className="mt-1 text-lg font-bold text-slate-900">{dashboardView === 'students' ? 'Registered students' : dashboardView === 'employers' ? 'Registered employers' : 'Active vacancies'}</h2></div><button type="button" onClick={() => setDashboardView(null)} className="text-sm font-bold text-slate-500 hover:text-slate-900">Close</button></div>
       {dashboardView === 'vacancies' ? <div className="mt-4 grid gap-3 md:grid-cols-2">{staffListings.map(item => <button type="button" key={item.id} onClick={() => setSelectedRecord({ kind: 'vacancy', id: item.id })} className="rounded-xl border border-slate-200 p-4 text-left transition hover:border-blue-300 hover:bg-blue-50"><p className="text-xs font-semibold text-blue-700">{item.company}</p><h3 className="mt-1 font-bold text-slate-900">{item.title}</h3><p className="mt-1 text-xs text-slate-500">{item.location} · {item.roleType}</p><span className="mt-2 inline-block text-xs font-bold text-blue-700">View vacancy details →</span></button>)}{staffListings.length === 0 && <p className="mt-4 text-sm text-slate-500">No approved vacancies are currently available.</p>}</div> : <div className="mt-4 grid gap-2 md:grid-cols-2">{dashboardUsers.filter(item => dashboardView === 'students' ? item.role === 'Student' : item.role === 'Employer').map(item => <button type="button" key={item.id} onClick={() => setSelectedRecord({ kind: dashboardView === 'students' ? 'student' : 'company', id: item.id })} className="rounded-xl border border-slate-200 p-3 text-left transition hover:border-blue-300 hover:bg-blue-50"><p className="font-semibold text-slate-900">{item.name}</p><p className="text-xs text-slate-500">{item.email}</p><span className="mt-1 inline-block text-xs font-bold text-blue-700">View profile →</span></button>)}{dashboardUsers.filter(item => dashboardView === 'students' ? item.role === 'Student' : item.role === 'Employer').length === 0 && <p className="text-sm text-slate-500">No registered {dashboardView} are currently in the database.</p>}</div>}
     </section>}
@@ -305,33 +304,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     </div>
     {internshipReports.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center"><ClipboardList className="mx-auto text-slate-400" size={30} /><h2 className="mt-3 font-bold text-slate-900">No internship submissions yet</h2><p className="mt-1 text-sm text-slate-500">Submitted student documents will appear here.</p></div> : <div className="space-y-4">{internshipReports.map(report => <article key={report.id} className="admin-report-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">{report.phase === 'part1' ? 'Part 1 · Weeks 1–8' : 'Part 2 · Final placement'}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{report.studentName || 'Student'} <span className="font-normal text-slate-500">· {report.studentEmail}</span></h2><p className="mt-1 text-xs text-slate-500">{report.files.length} document(s) in this phase</p></div></div><div className="mt-4 space-y-3">{report.files.map(file => <div key={file.id} className="admin-report-file rounded-xl border border-slate-100 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold text-slate-700">{file.fileName} · <span className="text-blue-700">{file.status}</span></p><div className="flex gap-2"><button type="button" onClick={() => void viewInternshipFile(report, file)} className="text-xs font-bold text-blue-700">View</button><button type="button" onClick={() => void downloadInternshipFile(report, file)} className="text-xs font-bold text-blue-700">Download</button></div></div>{file.reviewerComment && <p className="mt-2 text-xs text-amber-700">{file.reviewerComment}</p>}{file.status !== 'Approved' && <><textarea value={reportComments[file.id] ?? file.reviewerComment} onChange={event => setReportComments(current => ({ ...current, [file.id]: event.target.value }))} rows={2} placeholder="Comment for student..." className="admin-report-comment mt-2 w-full rounded-lg border border-slate-300 p-2 text-xs" /><div className="mt-2 flex justify-end gap-2"><button type="button" onClick={() => void reviewInternshipFile(report, file, 'Changes Requested')} className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-bold text-amber-800">Request changes</button><button type="button" onClick={() => void reviewInternshipFile(report, file, 'Approved')} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">Approve</button></div></>}</div>)}</div></article>)}</div>}
   </section>;
-
-  if (page === 'adm-career-requests') {
-    const requestSections: Array<{ type: CareerRequest['requestType']; label: string; description: string }> = [
-      { type: 'mock_interview', label: 'Mock interview', description: 'Students asking to practise with the Career Centre.' },
-      { type: 'cv_review', label: 'CV review', description: 'Student CVs waiting for review.' },
-      { type: 'event_interest', label: 'Event interest', description: 'Students interested in Career Centre events.' },
-    ];
-    const visibleRequests = careerRequests.filter(request => request.requestType === requestTypeFilter);
-    return <section className="mx-auto max-w-6xl space-y-5">
-    <div className="rounded-2xl bg-gradient-to-br from-[#0D1526] via-[#152c60] to-blue-700 p-6 text-white shadow-sm sm:p-8">
-      <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-blue-200"><ClipboardList size={15}/> Student support queue</p>
-      <h1 className="mt-2 text-2xl font-bold">Career Guide requests</h1>
-      <p className="mt-2 max-w-2xl text-sm leading-6 text-blue-100">Open a request category to review student submissions and send the appropriate response email.</p>
-    </div>
-    <div className="grid gap-3 md:grid-cols-3">
-      {requestSections.filter(section => section.type !== 'event_interest').map(section => {
-        const count = careerRequests.filter(request => request.requestType === section.type).length;
-        return <button key={section.type} type="button" onClick={() => setRequestTypeFilter(section.type)} className={`rounded-2xl border p-4 text-left transition ${requestTypeFilter === section.type ? 'border-blue-600 bg-blue-50 shadow-sm' : 'border-slate-200 bg-white hover:border-blue-300'}`}>
-          <p className="text-sm font-bold text-slate-900">{section.label}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-500">{section.description}</p>
-          <p className="mt-3 text-2xl font-extrabold text-blue-700">{count}</p>
-        </button>;
-      })}
-    </div>
-    {visibleRequests.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center"><ClipboardList className="mx-auto text-slate-400" size={30}/><h2 className="mt-3 font-bold text-slate-900">No {requestSections.find(section => section.type === requestTypeFilter)?.label.toLowerCase()} requests</h2><p className="mt-1 text-sm text-slate-500">New student requests will appear in this section.</p></div> : <div className="grid gap-4 md:grid-cols-2">{visibleRequests.map((request) => <article key={request.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">{request.requestType.replace('_', ' ')}</p><h2 className="mt-1 font-bold text-slate-900">{request.data.name || 'Student request'}</h2><p className="text-sm text-slate-500">{request.data.email} · {request.data.programme || 'Programme not provided'}</p></div><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${request.status === 'sent' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>{request.status}</span></div><p className="mt-4 whitespace-pre-wrap text-sm leading-6 text-slate-700">{request.data.details || 'No additional details.'}</p>{request.requestType === 'cv_review' && request.fileName && <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2"><span className="truncate text-xs font-semibold text-slate-600">CV: {request.fileName}</span>{request.hasAttachment && <span className="flex shrink-0 gap-2"><button type="button" onClick={() => void viewRequestCv(request)} className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 hover:text-blue-900"><ExternalLink size={14}/> View</button><button type="button" onClick={() => void downloadRequestCv(request)} className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 hover:text-blue-900"><Download size={14}/> Download</button></span>}</div>}{request.requestType === 'mock_interview' && <div className="mt-3 flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-slate-500">With: {request.data.interviewerName || request.data.interviewerType || 'Career Centre'} · Preferred: {request.data.preferredTime || 'Not specified'}</p><a href="https://calendar.google.com/calendar/u/0/r" target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-blue-700 hover:text-blue-900"><CalendarDays size={14}/> Career Centre Schedule</a></div>}<div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3"><p className="text-xs text-slate-400">{new Date(request.createdAt).toLocaleString()}</p><button type="button" onClick={() => void emailRequest(request)} className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700"><Mail size={14}/>{request.status === 'sent' ? 'Send again' : 'Send email'}</button></div></article>)}</div>}
-  </section>;
-  }
 
   if (page !== 'adm-opportunity-approvals') return <section className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-6">
     <h1 className="text-xl font-bold text-slate-900">This screen is not part of the current prototype</h1>
@@ -376,6 +348,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
       </button>
     </header>
 
+    {!API_CONFIG.useMockData && pendingListingsLoading && <StatePanel kind="loading" title="Loading employer submissions" description="Fetching listings waiting for Career Centre review." />}
+    {!API_CONFIG.useMockData && pendingListingsError && <StatePanel kind="error" title="Employer submissions could not load" description={pendingListingsError} action={<Button onClick={() => setPendingListingsReloadKey(key => key + 1)}>Try again</Button>} />}
+    {!API_CONFIG.useMockData && !pendingListingsLoading && !pendingListingsError && pendingEmployerListings.length === 0 && <p role="status" className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-600">No employer listings are awaiting review.</p>}
     {!API_CONFIG.useMockData && pendingEmployerListings.length > 0 && <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/60 p-4"><div><h2 className="font-bold text-slate-900">Employer listings awaiting review</h2><p className="text-xs text-slate-600">Review the complete company and internship role before approving or rejecting it.</p></div>{pendingEmployerListings.map(item => { const expanded = expandedListingId === item.id; return <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-semibold text-blue-700">{item.company}</p><div className="mt-1 flex flex-wrap items-center gap-3"><h3 className="text-lg font-bold text-slate-900">{item.title}</h3>{item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-700 hover:underline">Company website</a>}</div><p className="mt-1 text-xs text-slate-500">{item.roleType} · {item.location} · {item.workMode} · {item.internshipStartDate || 'Start date not set'} to {item.internshipEndDate || 'End date not set'}</p><p className="mt-2 text-sm text-slate-700">{item.summary}</p></div><div className="flex shrink-0 gap-2"><button type="button" onClick={() => setExpandedListingId(expanded ? null : item.id)} className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700">{expanded ? 'Hide full role' : 'View full role'}</button><button type="button" onClick={() => void decideEmployerListing(item.id,'reject')} className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700">Reject</button><button type="button" onClick={() => void decideEmployerListing(item.id,'approve')} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white">Approve & match</button></div></div>{expanded && <div className="mt-4 grid gap-4 border-t border-slate-100 pt-4 md:grid-cols-2"><div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Role details</h4><dl className="mt-2 space-y-1 text-sm text-slate-700"><div><dt className="inline font-semibold">Industry: </dt><dd className="inline">{item.industry || 'Not provided'}</dd></div><div><dt className="inline font-semibold">Target programme: </dt><dd className="inline">{item.degreeTarget || 'Not provided'}</dd></div><div><dt className="inline font-semibold">Experience: </dt><dd className="inline">{item.experienceLevel || 'Not provided'}</dd></div><div><dt className="inline font-semibold">Duration: </dt><dd className="inline">{item.duration || 'Not provided'}</dd></div><div><dt className="inline font-semibold">Allowance: </dt><dd className="inline">{item.allowance || 'Not provided'}</dd></div><div><dt className="inline font-semibold">Deadline: </dt><dd className="inline">{item.deadline || 'Not provided'}</dd></div></dl></div><div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Skills and requirements</h4><p className="mt-2 text-sm text-slate-700"><span className="font-semibold">Skills:</span> {item.skills.length ? item.skills.join(', ') : 'Not provided'}</p><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">{(item.responsibilities.length ? item.responsibilities : ['No responsibilities provided.']).map((responsibility, index) => <li key={`${item.id}-responsibility-${index}`}>{responsibility}</li>)}</ul><p className="mt-3 text-sm text-slate-700"><span className="font-semibold">Requirements:</span> {item.requirements.length ? item.requirements.join(' · ') : 'Not provided'}</p>{item.applicationUrl && <a href={item.applicationUrl} target="_blank" rel="noreferrer" className="mt-3 inline-block text-sm font-bold text-blue-700 hover:underline">Open application page</a>}</div></div>}</article>; })}</section>}
 
     {formOpen && <form onSubmit={publish} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">

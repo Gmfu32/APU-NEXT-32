@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { DemoAvatar } from '../../components/common/DemoAvatar';
+import { PageHeader } from '../../components/common/ui';
 
 export const WorkshopsPage: React.FC = () => {
   const {
@@ -156,6 +157,7 @@ export const WorkshopsPage: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-pressed={isRegistered}
                   onClick={() => toggleWorkshopRegistration(selectedWorkshop.id)}
                   className={`w-full py-2.5 px-4 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
                     isRegistered
@@ -183,28 +185,26 @@ export const WorkshopsPage: React.FC = () => {
   // WORKSHOPS DIRECTORY
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Career Workshops & Events</h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-1">
-          Register for live career workshops, alumni panels, lecturer FYP clinics, and on-demand
-          video masterclasses.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Career development"
+        title="Workshops & events"
+        description="Explore career workshops, alumni panels, lecturer clinics, and on-demand learning resources."
+      />
 
-      <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex items-start gap-2.5 text-xs text-slate-700">
+      <div role="note" className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex items-start gap-2.5 text-xs text-slate-700">
         <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
         <span>
-          <strong>Demonstration Speakers & Sessions:</strong> All speaker names and workshop
-          listings are fictional demonstration examples created for APU NEXT; no real university
-          faculty are claimed without confirmation.
+          <strong>Demonstration content:</strong> Speakers and sessions are examples. Registration
+          and bookmarks are local demo interactions and do not reserve a real seat.
         </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-white rounded-xl border border-slate-200 w-fit">
+      <div role="group" aria-label="Filter workshops by category" className="flex max-w-full flex-wrap items-center gap-1.5 p-1 bg-white rounded-xl border border-slate-200">
         {categories.map((cat) => (
           <button
             key={cat}
             type="button"
+            aria-pressed={categoryFilter === cat}
             onClick={() => setCategoryFilter(cat)}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               categoryFilter === cat
@@ -217,7 +217,12 @@ export const WorkshopsPage: React.FC = () => {
         ))}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+      {visibleWorkshops.length === 0 ? (
+        <div role="status" className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
+          <h2 className="font-bold text-slate-900">No sessions in this category</h2>
+          <p className="mt-1 text-sm text-slate-500">Choose another category to see available demo sessions.</p>
+        </div>
+      ) : <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
         {visibleWorkshops.map((ws) => {
           const isRegistered = registeredWorkshopIds.includes(ws.id);
           return (
@@ -284,6 +289,7 @@ export const WorkshopsPage: React.FC = () => {
 
                 <button
                   type="button"
+                  aria-pressed={isRegistered}
                   onClick={() => toggleWorkshopRegistration(ws.id)}
                   className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     isRegistered
@@ -291,13 +297,13 @@ export const WorkshopsPage: React.FC = () => {
                       : 'bg-[#2563EB] hover:bg-blue-700 text-white'
                   }`}
                 >
-                  {isRegistered ? 'Registered ✓' : 'Register'}
+                  {isRegistered ? 'Cancel registration' : 'Register'}
                 </button>
               </div>
             </article>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 };

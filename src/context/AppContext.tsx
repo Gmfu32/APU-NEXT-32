@@ -13,6 +13,7 @@ import {
   NotificationItem,
   Opportunity,
   ProgressLogEntry,
+  StudentPageId,
   StudentProfile,
   UserRole,
   WorkshopItem,
@@ -41,6 +42,8 @@ interface CompanyProfileData {
   preferredBoothZone: string;
 }
 
+type WorkspaceDataStatus = 'loading' | 'ready' | 'error';
+
 interface AppContextValue {
   user: DemoUser;
   role: UserRole;
@@ -57,6 +60,9 @@ interface AppContextValue {
 
   toastMessage: string | null;
   showToast: (msg: string) => void;
+  workspaceDataStatus: WorkspaceDataStatus;
+  workspaceDataError: string | null;
+  refreshWorkspaceData: () => void;
 
   studentProfile: StudentProfile;
   updateStudentProfile: (next: StudentProfile) => Promise<void>;
@@ -134,10 +140,22 @@ const DEFAULT_PAGE_BY_ROLE: Record<UserRole, AnyPageId> = {
   employer: 'emp-dashboard',
   admin: 'adm-dashboard',
 };
+const CAREER_GUIDANCE_PATH_PAGES: Partial<Record<string, StudentPageId>> = {
+  '/career-guidance/learn': 'career-guidance',
+  '/career-guidance/support': 'career-guidance-support',
+  '/career-guidance/requests': 'career-guidance-requests',
+};
+const CAREER_GUIDANCE_PAGE_PATHS: Partial<Record<AnyPageId, string>> = {
+  'career-guidance': '/career-guidance/learn',
+  'career-guidance-support': '/career-guidance/support',
+  'career-guidance-requests': '/career-guidance/requests',
+};
+export const getCareerGuidancePageFromPath = (pathname: string): StudentPageId | undefined =>
+  CAREER_GUIDANCE_PATH_PAGES[pathname];
 const EMPTY_STUDENT_PROFILE: StudentProfile = {
   name: '', studentId: '', email: '', degree: '', major: '', yearOfStudy: '',
   graduationStatus: '', cgpa: '', bio: '', skills: [], careerInterests: [], preferredIndustries: [],
-  preferredLocations: [], internshipAvailability: '', internshipStartDate: '', internshipEndDate: '',
+  preferredLocations: [], internshipAvailability: '', internshipStartDate: '', internshipEndDate: '', internshipPlacementPeriod: '',
   openToMatches: true, cvFileName: null, cvUpdatedDate: null, projects: [], certifications: [], education: [], workExperience: [],
 };
 
@@ -145,9 +163,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [user, setUser] = useState<DemoUser>(() => authService.currentUser() || { id: '', name: '', email: '', role: 'student', subtitle: 'Signed out', initials: 'A', verifiedEmail: false });
   const [role, setRole] = useState<UserRole>(user.role);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(() => !authService.currentUser());
+  const [workspaceDataStatus, setWorkspaceDataStatus] = useState<WorkspaceDataStatus>(
+    () => !API_CONFIG.useMockData && Boolean(authService.currentUser()) ? 'loading' : 'ready',
+  );
+  const [workspaceDataError, setWorkspaceDataError] = useState<string | null>(null);
+  const [workspaceReloadKey, setWorkspaceReloadKey] = useState(0);
+  const refreshWorkspaceData = useCallback(() => setWorkspaceReloadKey((key) => key + 1), []);
 
   const [activePage, setActivePage] = useState<AnyPageId>(() => {
     const restoredUser = authService.currentUser();
+    const careerGuidancePage = restoredUser?.role === 'student'
+      ? getCareerGuidancePageFromPath(window.location.pathname)
+      : undefined;
+    if (careerGuidancePage) return careerGuidancePage;
     return restoredUser ? DEFAULT_PAGE_BY_ROLE[restoredUser.role] : 'dashboard';
   });
   const [focusedEntityId, setFocusedEntityId] = useState<string | null>(null);
@@ -164,14 +192,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
   useEffect(() => {
+    const handlePopState = () => {
+      const careerGuidancePage = role === 'student'
+        ? getCareerGuidancePageFromPath(window.location.pathname)
+        : undefined;
+      setActivePage(careerGuidancePage || DEFAULT_PAGE_BY_ROLE[role]);
+      setFocusedEntityId(null);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [role]);
+  useEffect(() => {
     if (!API_CONFIG.useMockData) return;
     if (user.id && role === 'student') localStorage.setItem(`apu-next-profile-${user.id}`, JSON.stringify(studentProfile));
     localStorage.setItem('apu-next-demo-opportunities', JSON.stringify(opportunities));
     localStorage.setItem('apu-next-demo-match-responses', JSON.stringify(matchResponses));
   }, [studentProfile, opportunities, matchResponses, user.id, role]);
   useEffect(() => {
-    if (API_CONFIG.useMockData || !user.id) return;
+    if (API_CONFIG.useMockData || !user.id) {
+      setWorkspaceDataStatus('ready');
+      setWorkspaceDataError(null);
+      return;
+    }
     let active = true;
+    setWorkspaceDataStatus('loading');
+    setWorkspaceDataError(null);
     void (async () => {
       try {
         let profile: StudentProfile | undefined;
@@ -187,6 +232,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const ownListings = (await apiRequest<Opportunity[]>('/employer/opportunities')).data;
           if (!active) return;
           setOpportunities(ownListings);
+          setWorkspaceDataStatus('ready');
           return;
         }
         const listings = (await apiRequest<Opportunity[]>('/opportunities')).data;
@@ -203,6 +249,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           note: application.note,
           applicationMode: application.applicationMode,
         }])));
+        setWorkspaceDataStatus('ready');
       } catch (error) {
         if (!active) return;
         const message = error instanceof Error ? error.message : '';
@@ -210,12 +257,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           logoutToAuthScreen();
           showToast(message.includes('company registration') ? message : 'Your session expired. Please sign in again.');
         } else {
+          setWorkspaceDataError(message || 'The workspace data could not be loaded.');
+          setWorkspaceDataStatus('error');
           showToast(`Backend unavailable: ${message || 'check API and database setup'}`);
         }
       }
     })();
     return () => { active = false; };
-  }, [user.id, role]);
+  }, [user.id, role, workspaceReloadKey]);
   const [savedOpportunityIds, setSavedOpportunityIds] = useState<string[]>([]);
   const [appliedOpportunityMap, setAppliedOpportunityMap] = useState<Record<string, { appliedAt: string; status: string; note: string; applicationMode?: 'internal' | 'external' }>>({});
   useEffect(() => {
@@ -299,11 +348,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginAsUser = (nextUser: DemoUser) => {
     const previousId = user.id;
+    setWorkspaceDataStatus(API_CONFIG.useMockData ? 'ready' : 'loading');
+    setWorkspaceDataError(null);
     setRole(nextUser.role);
     setUser(nextUser);
     if (nextUser.id !== previousId && nextUser.role === 'student') setStudentProfile({ ...EMPTY_STUDENT_PROFILE, studentId: nextUser.id, name: nextUser.name, email: nextUser.email });
     const params = new URLSearchParams(window.location.search);
-    const pageTarget = params.get('page') === 'opportunities' && nextUser.role === 'student' ? 'opportunities' : DEFAULT_PAGE_BY_ROLE[nextUser.role];
+    const careerGuidancePage = nextUser.role === 'student'
+      ? getCareerGuidancePageFromPath(window.location.pathname)
+      : undefined;
+    const pageTarget = careerGuidancePage
+      || (params.get('page') === 'opportunities' && nextUser.role === 'student' ? 'opportunities' : DEFAULT_PAGE_BY_ROLE[nextUser.role]);
     setActivePage(pageTarget);
     setFocusedEntityId(pageTarget === 'opportunities' ? params.get('opportunity') : null);
     setShowAuthModal(false);
@@ -312,12 +367,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logoutToAuthScreen = () => {
     authService.signOut();
+    setWorkspaceDataStatus('ready');
+    setWorkspaceDataError(null);
     setUser({ id: '', name: '', email: '', role: 'student', subtitle: 'Signed out', initials: 'A', verifiedEmail: false });
     setRole('student');
     setShowAuthModal(true);
   };
 
   const navigate = (page: AnyPageId, entityId: string | null = null) => {
+    const nextPath = CAREER_GUIDANCE_PAGE_PATHS[page]
+      || (Object.prototype.hasOwnProperty.call(CAREER_GUIDANCE_PATH_PAGES, window.location.pathname) ? '/' : null);
+    if (nextPath && window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath);
+    }
     setActivePage(page);
     setFocusedEntityId(entityId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -533,7 +595,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       comments: [],
     };
     setCommunityPosts((prev) => [newPost, ...prev]);
-    showToast('Discussion post published to community');
+    showToast('Discussion added to your demo feed; it is not shared with other students');
   };
 
   const toggleLikeCommunityPost = (postId: string) => {
@@ -748,6 +810,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFocusedEntityId,
         toastMessage,
         showToast,
+        workspaceDataStatus,
+        workspaceDataError,
+        refreshWorkspaceData,
         studentProfile,
         updateStudentProfile,
         opportunities,

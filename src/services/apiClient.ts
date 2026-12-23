@@ -45,14 +45,14 @@ export async function apiRequest<T>(
     });
   } catch {
     throw new Error(
-      `Cannot reach the APU NEXT API at ${API_CONFIG.baseUrl}. Start the FastAPI server on port 8000 and check backend CORS settings. For a hosted frontend, set VITE_API_BASE_URL to the public HTTPS API URL and rebuild.`,
+      `Cannot reach the APU NEXT API at ${API_CONFIG.baseUrl}. Check that the configured FastAPI server is running and allows requests from this frontend.`,
     );
   }
 
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { detail?: string } | null;
     if (response.status === 404 && body?.detail === 'Not Found') {
-      throw new Error('The running API is missing this route. Stop and restart the backend from the backend folder with: uvicorn app.main:app --reload --port 8000');
+      throw new Error(`The running API at ${API_CONFIG.baseUrl} is missing this route. Restart the backend from its backend folder and check that the frontend points to the correct API port.`);
     }
     throw new Error(body?.detail || `Request failed (${response.status})`);
   }

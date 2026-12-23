@@ -3,6 +3,7 @@ import { Heart, MessageSquare, Plus, Send, Users } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { COMMUNITIES } from '../../data/communityAndAlumni';
 import { Modal } from '../../components/common/Modal';
+import { Button, PageHeader } from '../../components/common/ui';
 
 export const CommunitiesPage: React.FC = () => {
   const {
@@ -49,25 +50,27 @@ export const CommunitiesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Academic & Career Communities</h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Join peer study guilds, share hackathon insights, and discuss internship preparation
-            across 8 specialised communities.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (selectedCommunityId !== 'All') setPostCommunityId(selectedCommunityId);
-            setNewPostOpen(true);
-          }}
-          className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Start Discussion</span>
-        </button>
+      <PageHeader
+        eyebrow="Student community"
+        title="Academic & career communities"
+        description="Join peer study groups, share hackathon insights, and discuss internship preparation across eight communities."
+        actions={
+          <Button
+            onClick={() => {
+              if (selectedCommunityId !== 'All') setPostCommunityId(selectedCommunityId);
+              setNewPostOpen(true);
+            }}
+            className="whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Start discussion
+          </Button>
+        }
+      />
+
+      <div role="note" className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-slate-700">
+        Demonstration community content: joining, reactions, comments, and posts are kept in this
+        browser session and are not shared with other students.
       </div>
 
       {/* 8 Community Cards Grid */}
@@ -87,6 +90,7 @@ export const CommunitiesPage: React.FC = () => {
               <div>
                 <button
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => {
                     const next = isSelected ? 'All' : com.id;
                     setSelectedCommunityId(next);
@@ -112,6 +116,7 @@ export const CommunitiesPage: React.FC = () => {
               <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-2">
                 <button
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedCommunityId(isSelected ? 'All' : com.id)}
                   className="text-xs font-semibold text-blue-600 hover:underline"
                 >
@@ -119,6 +124,7 @@ export const CommunitiesPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={isJoined}
                   onClick={() => toggleCommunityMembership(com.id)}
                   className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
                     isJoined
@@ -159,6 +165,12 @@ export const CommunitiesPage: React.FC = () => {
         </div>
 
         <div className="space-y-4">
+          {visiblePosts.length === 0 && (
+            <div role="status" className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+              <h3 className="font-semibold text-slate-900">No discussions here yet</h3>
+              <p className="mt-1 text-sm text-slate-500">Start a discussion to get this community talking.</p>
+            </div>
+          )}
           {visiblePosts.map((post) => {
             const communityObj = COMMUNITIES.find((c) => c.id === post.communityId);
             const draftText = commentDrafts[post.id] || '';
@@ -191,6 +203,7 @@ export const CommunitiesPage: React.FC = () => {
                 <div className="flex items-center gap-5 pt-2 border-t border-slate-100 text-xs">
                   <button
                     type="button"
+                    aria-pressed={post.likedByMe}
                     onClick={() => toggleLikeCommunityPost(post.id)}
                     className={`inline-flex items-center gap-1.5 font-semibold transition-colors ${
                       post.likedByMe ? 'text-rose-600' : 'text-slate-600 hover:text-slate-900'
@@ -231,6 +244,7 @@ export const CommunitiesPage: React.FC = () => {
                 >
                   <input
                     type="text"
+                    aria-label={`Reply to ${post.title}`}
                     value={draftText}
                     onChange={(e) =>
                       setCommentDrafts({ ...commentDrafts, [post.id]: e.target.value })
@@ -261,8 +275,9 @@ export const CommunitiesPage: React.FC = () => {
       >
         <form onSubmit={handleCreatePost} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Community</label>
+            <label htmlFor="community-post-community" className="block text-xs font-semibold text-slate-700 mb-1">Community</label>
             <select
+              id="community-post-community"
               value={postCommunityId}
               onChange={(e) => setPostCommunityId(e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
@@ -275,10 +290,11 @@ export const CommunitiesPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="community-post-title" className="block text-xs font-semibold text-slate-700 mb-1">
               Discussion Title *
             </label>
             <input
+              id="community-post-title"
               type="text"
               required
               value={postTitle}
@@ -288,8 +304,9 @@ export const CommunitiesPage: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Details *</label>
+            <label htmlFor="community-post-content" className="block text-xs font-semibold text-slate-700 mb-1">Details *</label>
             <textarea
+              id="community-post-content"
               rows={4}
               required
               value={postContent}

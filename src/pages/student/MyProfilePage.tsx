@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   Briefcase,
@@ -17,13 +17,63 @@ import { useApp } from '../../context/AppContext';
 import { DemoAvatar } from '../../components/common/DemoAvatar';
 import { Modal } from '../../components/common/Modal';
 import { API_CONFIG, apiRequest } from '../../services/apiClient';
-import { StudentProfile } from '../../types';
+import { StudentEducation, StudentExperience, StudentProfile } from '../../types';
 import { ProgrammeSelector } from '../../components/common/ProgrammeSelector';
+import { Badge, Button, Card, PageHeader, StatePanel, TextField } from '../../components/common/ui';
+import { getProfileCompleteness } from '../../services/profileCompleteness';
+
+const profileDateFormatter = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
+const formatProfileDate = (value?: string) => {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const parsed = new Date(`${value}T00:00:00`);
+  return Number.isNaN(parsed.getTime()) ? '' : profileDateFormatter.format(parsed);
+};
+
+const formatPlacementPeriod = (start?: string, end?: string) => {
+  const formattedStart = formatProfileDate(start);
+  const formattedEnd = formatProfileDate(end);
+  if (formattedStart && formattedEnd) return `${formattedStart} – ${formattedEnd}`;
+  if (formattedStart) return `From ${formattedStart}`;
+  if (formattedEnd) return `Until ${formattedEnd}`;
+  return '';
+};
+
+const isCurrentPeriod = (period?: string) => /\b(?:present|current)\b/i.test(period || '');
+
+const formatEntryPeriod = (start?: string, end?: string, current = false, legacy = '') => {
+  const isCurrent = current || (!start && !end && isCurrentPeriod(legacy));
+  const formattedStart = formatProfileDate(start);
+  const formattedEnd = formatProfileDate(end);
+  if (formattedStart && formattedEnd) return `${formattedStart} – ${formattedEnd}`;
+  if (formattedStart && isCurrent) return `${formattedStart} – Present`;
+  if (formattedStart) return isCurrent ? `${formattedStart} – Present` : `From ${formattedStart}`;
+  if (formattedEnd) return `Until ${formattedEnd}`;
+  return legacy || (isCurrent ? 'Currently active' : '');
+};
+
+const ProfileDetail: React.FC<{ label: string; value?: string }> = ({ label, value }) => (
+  value?.trim()
+    ? <p className="text-xs leading-relaxed text-slate-600"><span className="font-semibold text-slate-700">{label}:</span> {value}</p>
+    : null
+);
 
 export const MyProfilePage: React.FC = () => {
-  const { studentProfile, updateStudentProfile, showToast } = useApp();
+  const {
+    refreshWorkspaceData,
+    studentProfile,
+    updateStudentProfile,
+    showToast,
+    workspaceDataError,
+    workspaceDataStatus,
+  } = useApp();
 
   const [editing, setEditing] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [profileMethodOpen, setProfileMethodOpen] = useState(false);
   const [reviewNotice, setReviewNotice] = useState('');
   const [isParsingResume, setIsParsingResume] = useState(false);
@@ -44,23 +94,89 @@ export const MyProfilePage: React.FC = () => {
     if (!editing) setDraft(studentProfile);
   }, [studentProfile, editing]);
 
-  const completeness = useMemo(() => {
-    let score = 0;
-    if (studentProfile.name && studentProfile.email) score += 20;
-    if (studentProfile.bio.length > 30) score += 15;
-    if (studentProfile.skills.length >= 4) score += 15;
-    if (studentProfile.projects.length >= 1) score += 15;
-    if (studentProfile.certifications.length >= 1) score += 10;
-    if (studentProfile.workExperience.length >= 1) score += 10;
-    if (studentProfile.cvFileName) score += 15;
-    return Math.min(100, score);
-  }, [studentProfile]);
+  const completeness = getProfileCompleteness(studentProfile);
+  const profileForSummary = editing ? draft : studentProfile;
+  const placementPeriod = formatPlacementPeriod(
+    profileForSummary.internshipStartDate,
+    profileForSummary.internshipEndDate,
+  ) || profileForSummary.internshipPlacementPeriod || '';
 
   const handleSave = async () => {
     if (!draft.programmeId) { showToast('Choose your academic programme from the catalogue before saving.'); return; }
     if (draft.internshipStartDate && draft.internshipEndDate && draft.internshipStartDate > draft.internshipEndDate) { showToast('Placement end date must be after start date'); return; }
-    try { await updateStudentProfile(draft); setEditing(false); }
+    if (draft.education.some((item) => item.startDate && item.endDate && item.startDate > item.endDate)) {
+      showToast('An education end date cannot be before its start date');
+      return;
+    }
+    if (draft.workExperience.some((item) => item.startDate && item.endDate && item.startDate > item.endDate)) {
+      showToast('A work experience end date cannot be before its start date');
+      return;
+    }
+    setSavingProfile(true);
+    const confirmedProfile: StudentProfile = {
+      ...draft,
+      education: draft.education.map((item) => ({
+        ...item,
+        currentlyStudying: item.currentlyStudying ?? isCurrentPeriod(item.period),
+        endDate: item.endDate || '',
+      })),
+      workExperience: draft.workExperience.map((item) => ({
+        ...item,
+        currentlyWorking: item.currentlyWorking ?? isCurrentPeriod(item.period),
+        endDate: item.endDate || '',
+      })),
+    };
+    try { await updateStudentProfile(confirmedProfile); setEditing(false); }
     catch { /* Context displays the API error; keep edits open for retry. */ }
+    finally { setSavingProfile(false); }
+  };
+
+  const updateEducation = (id: string, changes: Partial<StudentEducation>) => {
+    setDraft((current) => ({
+      ...current,
+      education: current.education.map((item) => item.id === id ? { ...item, ...changes } : item),
+    }));
+  };
+
+  const updateExperience = (id: string, changes: Partial<StudentExperience>) => {
+    setDraft((current) => ({
+      ...current,
+      workExperience: current.workExperience.map((item) => item.id === id ? { ...item, ...changes } : item),
+    }));
+  };
+
+  const addEducation = () => {
+    const education: StudentEducation = {
+      id: `edu-${crypto.randomUUID()}`,
+      institution: '',
+      qualification: '',
+      period: '',
+      grade: '',
+      programme: '',
+      location: '',
+      startDate: '',
+      endDate: '',
+      currentlyStudying: false,
+      description: '',
+    };
+    setDraft((current) => ({ ...current, education: [...current.education, education] }));
+  };
+
+  const addExperience = () => {
+    const experience: StudentExperience = {
+      id: `exp-${crypto.randomUUID()}`,
+      role: '',
+      organization: '',
+      period: '',
+      summary: '',
+      employmentType: '',
+      location: '',
+      workArrangement: '',
+      startDate: '',
+      endDate: '',
+      currentlyWorking: false,
+    };
+    setDraft((current) => ({ ...current, workExperience: [...current.workExperience, experience] }));
   };
 
   const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -78,9 +194,12 @@ export const MyProfilePage: React.FC = () => {
         ...studentProfile, ...parsed,
         studentId: studentProfile.studentId, email: studentProfile.email,
         cvFileName: file.name, cvUpdatedDate: new Date().toLocaleDateString(),
+        internshipStartDate: parsed.internshipStartDate || studentProfile.internshipStartDate || '',
+        internshipEndDate: parsed.internshipEndDate || studentProfile.internshipEndDate || '',
+        internshipPlacementPeriod: parsed.internshipPlacementPeriod || studentProfile.internshipPlacementPeriod || '',
         skills: parsed.skills?.length ? parsed.skills : studentProfile.skills,
-        education: parsed.education?.length ? parsed.education as StudentProfile['education'] : studentProfile.education,
-        workExperience: parsed.workExperience?.length ? parsed.workExperience as StudentProfile['workExperience'] : studentProfile.workExperience,
+        education: parsed.education?.length ? parsed.education : studentProfile.education,
+        workExperience: parsed.workExperience?.length ? parsed.workExperience : studentProfile.workExperience,
         projects: parsed.projects?.length ? parsed.projects as StudentProfile['projects'] : studentProfile.projects,
         certifications: parsed.certifications?.length ? parsed.certifications as StudentProfile['certifications'] : studentProfile.certifications,
       };
@@ -138,37 +257,106 @@ export const MyProfilePage: React.FC = () => {
     setProjectModalOpen(false);
   };
 
+  if (workspaceDataStatus !== 'ready') {
+    return (
+      <div className="mx-auto max-w-4xl py-8">
+        <StatePanel
+          kind={workspaceDataStatus === 'error' ? 'error' : 'loading'}
+          title={workspaceDataStatus === 'error' ? 'Your profile could not load' : 'Loading your profile'}
+          description={workspaceDataStatus === 'error'
+            ? workspaceDataError || 'Check your connection and try again.'
+            : 'Fetching your saved profile and CV details.'}
+          action={workspaceDataStatus === 'error'
+            ? <Button onClick={refreshWorkspaceData}>Try again</Button>
+            : undefined}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Header & Completeness Indicator */}
-      <div className="bg-white rounded-xl border border-slate-200 p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+    <div className="profile-page-container space-y-6">
+      <PageHeader
+        eyebrow="Student workspace"
+        title="My profile"
+        description="Keep your experience, skills, and placement preferences up to date to improve match relevance."
+      />
+      <Card className="flex flex-col justify-between gap-6 p-5 sm:flex-row sm:items-center sm:p-6">
         <div className="flex items-start sm:items-center gap-4">
           <DemoAvatar seed="AI" name={studentProfile.name} size="xl" />
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{studentProfile.name}</h1>
+            <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">{profileForSummary.name || 'Your student profile'}</h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              {studentProfile.degree} · {studentProfile.major}
+              {[profileForSummary.degree, profileForSummary.major].filter(Boolean).join(' · ') || 'Add your academic programme and specialisation'}
             </p>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 mt-2">
-              <span className="inline-flex items-center gap-1">
-                <Mail className="w-3.5 h-3.5 text-slate-400" />
-                {studentProfile.email}
-              </span>
+            <div className="mt-2 space-y-1.5">
+              <p className="inline-flex items-center gap-1 text-xs text-slate-500">
+                <Mail className="h-3.5 w-3.5 text-slate-400" />
+                {profileForSummary.email}
+              </p>
+              {editing ? (
+                <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                  <TextField
+                    label="Placement start"
+                    type="date"
+                    value={draft.internshipStartDate || ''}
+                    onChange={(event) => setDraft((current) => ({
+                      ...current,
+                      internshipStartDate: event.target.value,
+                      internshipPlacementPeriod: '',
+                    }))}
+                  />
+                  <TextField
+                    label="Placement end"
+                    type="date"
+                    value={draft.internshipEndDate || ''}
+                    onChange={(event) => setDraft((current) => ({
+                      ...current,
+                      internshipEndDate: event.target.value,
+                      internshipPlacementPeriod: '',
+                    }))}
+                  />
+                  {draft.internshipPlacementPeriod && (
+                    <TextField
+                      label="Placement period as stated in CV"
+                      value={draft.internshipPlacementPeriod}
+                      onChange={(event) => setDraft((current) => ({
+                        ...current,
+                        internshipPlacementPeriod: event.target.value,
+                      }))}
+                      className="sm:col-span-2"
+                    />
+                  )}
+                </div>
+              ) : placementPeriod ? (
+                <p className="text-xs text-slate-500">
+                  <span className="font-semibold text-slate-600">Internship placement period:</span>{' '}
+                  <span className="font-semibold text-slate-900">{placementPeriod}</span>
+                </p>
+              ) : null}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
+              <span>{profileForSummary.yearOfStudy}</span>
               <span aria-hidden="true">·</span>
-              <span>{studentProfile.yearOfStudy}</span>
-              <span aria-hidden="true">·</span>
-              <span>{studentProfile.graduationStatus}</span>
+              <span>{profileForSummary.graduationStatus}</span>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
+        <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center">
           <div className="sm:w-56">
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="font-semibold text-slate-700">Profile Completeness</span>
-              <span className="font-mono tabular-nums font-bold text-blue-600">{completeness}%</span>
+              <Badge variant={completeness >= 80 ? 'success' : 'brand'}>{completeness}%</Badge>
             </div>
-            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-2 overflow-hidden rounded-full bg-slate-100"
+              role="progressbar"
+              aria-label="Profile completeness"
+              aria-valuenow={completeness}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
               <div
                 className="h-full bg-[#2563EB] rounded-full transition-all"
                 style={{ width: `${completeness}%` }}
@@ -183,73 +371,70 @@ export const MyProfilePage: React.FC = () => {
 
           {editing ? (
             <div className="flex items-center gap-2">
-              <button
+              <Button
                 type="button"
                 onClick={() => {
                   setDraft(studentProfile);
                   setEditing(false);
                 }}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                variant="outline"
+                size="sm"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 onClick={handleSave}
-                className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                size="sm"
+                loading={savingProfile}
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save Changes</span>
-              </button>
+              </Button>
             </div>
           ) : (
-            <button
+            <Button
               type="button"
               onClick={() => {
                 setDraft(studentProfile);
                 setProfileMethodOpen(true);
               }}
-              className="px-4 py-2 rounded-lg bg-[#0D1526] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap"
+              variant="secondary"
+              size="sm"
+              className="self-start whitespace-nowrap sm:self-center"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>Edit Profile</span>
-            </button>
+            </Button>
           )}
         </div>
-      </div>
+      </Card>
 
-      {reviewNotice && editing && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><strong>Review extracted CV details.</strong> {reviewNotice}</div>}
-      {isParsingResume && <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">Reading your CV and preparing editable profile fields…</div>}
+      {reviewNotice && editing && <div role="status" aria-live="polite" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><strong>Review extracted CV details.</strong> {reviewNotice}</div>}
+      {isParsingResume && <div role="status" aria-live="polite" className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">Reading your CV and preparing editable profile fields…</div>}
       {/* Editable Core Information & Career Preferences */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-6">
+      <div className="profile-page-layout grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="profile-page-main-column lg:col-span-2 space-y-6">
           {/* Summary & Academic Details */}
           <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900">Academic & Career Summary</h2>
 
             {editing ? (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
-                    <input
-                      type="text"
-                      value={draft.name}
-                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      University Email
-                    </label>
-                    <input
-                      type="email"
-                      value={draft.email}
-                      onChange={(e) => setDraft({ ...draft, email: e.target.value })}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <TextField
+                    label="Full name"
+                    autoComplete="name"
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  />
+                  <TextField
+                    label="University email"
+                    type="email"
+                    autoComplete="email"
+                    value={draft.email}
+                    onChange={(e) => setDraft({ ...draft, email: e.target.value })}
+                  />
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Academic programme</label>
                     <ProgrammeSelector
@@ -263,36 +448,16 @@ export const MyProfilePage: React.FC = () => {
                     />
                     <p className="mt-1 text-[11px] text-slate-500">The catalogue selection keeps your programme consistent across APU NEXT.</p>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Specialisation / Major
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.major}
-                      onChange={(e) => setDraft({ ...draft, major: e.target.value })}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Year of Study
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.yearOfStudy}
-                      onChange={(e) => setDraft({ ...draft, yearOfStudy: e.target.value })}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Placement start</label>
-                    <input type="date" value={draft.internshipStartDate || ''} onChange={(e) => setDraft({ ...draft, internshipStartDate: e.target.value })} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Placement end</label>
-                    <input type="date" value={draft.internshipEndDate || ''} onChange={(e) => setDraft({ ...draft, internshipEndDate: e.target.value })} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
-                  </div>
+                  <TextField
+                    label="Specialisation / Major"
+                    value={draft.major}
+                    onChange={(e) => setDraft({ ...draft, major: e.target.value })}
+                  />
+                  <TextField
+                    label="Year of study"
+                    value={draft.yearOfStudy}
+                    onChange={(e) => setDraft({ ...draft, yearOfStudy: e.target.value })}
+                  />
                   <div className="flex items-center gap-2 pt-6">
                     <input id="open-to-matches" type="checkbox" checked={draft.openToMatches !== false} onChange={(e) => setDraft({ ...draft, openToMatches: e.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600" />
                     <label htmlFor="open-to-matches" className="text-xs font-semibold text-slate-700">Include my profile in opportunity matching</label>
@@ -321,10 +486,10 @@ export const MyProfilePage: React.FC = () => {
               <div className="space-y-4">
                 <p className="text-sm text-slate-700 leading-relaxed">{studentProfile.bio}</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 text-xs">
-                  <div>
-                    <span className="text-slate-400 block">Internship Availability</span>
-                    <span className="font-semibold text-slate-900 mt-0.5 block">{studentProfile.internshipStartDate || 'Start date not set'} – {studentProfile.internshipEndDate || 'End date not set'}</span>
-                  </div>
+                  {placementPeriod && <div>
+                    <span className="text-slate-400 block">Internship placement period</span>
+                    <span className="font-semibold text-slate-900 mt-0.5 block">{placementPeriod}</span>
+                  </div>}
                   <div>
                     <span className="text-slate-400 block">Current CGPA</span>
                     <span className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5 block">
@@ -366,6 +531,15 @@ export const MyProfilePage: React.FC = () => {
             </div>
 
             <div className="divide-y divide-slate-100">
+              {(editing ? draft.projects : studentProfile.projects).length === 0 && (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center">
+                  <p className="text-sm font-semibold text-slate-800">No projects added yet</p>
+                  <p className="mt-1 text-xs text-slate-500">Add a capstone, personal, or open-source project to show practical experience.</p>
+                  <Button size="sm" variant="outline" className="mt-3" onClick={() => setProjectModalOpen(true)}>
+                    <Plus className="h-4 w-4" /> Add project
+                  </Button>
+                </div>
+              )}
               {(editing ? draft.projects : studentProfile.projects).map((proj) => (
                 <div key={proj.id} className="py-4 first:pt-0 last:pb-0">
                   <div className="flex items-start justify-between gap-2">
@@ -380,28 +554,130 @@ export const MyProfilePage: React.FC = () => {
           </section>
 
           {/* Education & Work Experience */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="profile-entry-sections grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-white rounded-xl border border-slate-200 p-6">
-              <div className="flex items-center gap-2 mb-4">
-                <GraduationCap className="w-4 h-4 text-blue-600" />
-                <h2 className="text-sm font-bold text-slate-900">Education</h2>
-              </div>
-              {(editing ? draft.education : studentProfile.education).map((edu) => (
-                <div key={edu.id} className="space-y-1">
-                  {editing ? <div className="grid gap-2"><input aria-label="Qualification" value={edu.qualification} onChange={e=>setDraft({...draft,education:draft.education.map(x=>x.id===edu.id?{...x,qualification:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><input aria-label="Institution" value={edu.institution} onChange={e=>setDraft({...draft,education:draft.education.map(x=>x.id===edu.id?{...x,institution:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><div className="grid grid-cols-2 gap-2"><input aria-label="Education period" value={edu.period} onChange={e=>setDraft({...draft,education:draft.education.map(x=>x.id===edu.id?{...x,period:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><input aria-label="Grade" value={edu.grade} onChange={e=>setDraft({...draft,education:draft.education.map(x=>x.id===edu.id?{...x,grade:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/></div></div> : <><p className="text-xs font-bold text-slate-900">{edu.qualification}</p><p className="text-xs text-slate-600">{edu.institution}</p><p className="text-xs font-mono tabular-nums text-slate-500">{edu.period} · {edu.grade}</p></>}
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-blue-600" />
+                  <h2 className="text-sm font-bold text-slate-900">Education</h2>
                 </div>
+                {editing && <Button type="button" size="sm" variant="outline" onClick={addEducation}><Plus className="h-3.5 w-3.5" /> Add education</Button>}
+              </div>
+              {(editing ? draft.education : studentProfile.education).length === 0 && (
+                <p className="text-sm text-slate-500">{editing ? 'Add an education entry to complete this section.' : 'No education details have been added to this profile yet.'}</p>
+              )}
+              {(editing ? draft.education : studentProfile.education).map((edu) => (
+                <article key={edu.id} className="mb-3 rounded-lg border border-slate-100 bg-slate-50 p-3 last:mb-0">
+                  {editing ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-slate-800">Education entry</h3>
+                        <button type="button" onClick={() => setDraft((current) => ({ ...current, education: current.education.filter((item) => item.id !== edu.id) }))} aria-label={`Remove education entry at ${edu.institution || 'this institution'}`} className="rounded p-1 text-slate-400 hover:bg-white hover:text-red-600">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="grid gap-3 lg:grid-cols-2">
+                        <TextField label="Institution" value={edu.institution || ''} onChange={(event) => updateEducation(edu.id, { institution: event.target.value })} />
+                        <TextField label="Qualification" value={edu.qualification || ''} onChange={(event) => updateEducation(edu.id, { qualification: event.target.value })} />
+                        <TextField label="Programme / Major" value={edu.programme || ''} onChange={(event) => updateEducation(edu.id, { programme: event.target.value })} />
+                        <TextField label="Location" value={edu.location || ''} onChange={(event) => updateEducation(edu.id, { location: event.target.value })} />
+                        <TextField label="Start date" type="date" value={edu.startDate || ''} onChange={(event) => updateEducation(edu.id, { startDate: event.target.value, period: '' })} />
+                        <TextField label="End date / Expected graduation" type="date" hint="Optional while studying" value={edu.endDate || ''} onChange={(event) => updateEducation(edu.id, { endDate: event.target.value, period: '' })} />
+                        <TextField label="Grade (optional)" value={edu.grade || ''} onChange={(event) => updateEducation(edu.id, { grade: event.target.value })} />
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={edu.currentlyStudying ?? isCurrentPeriod(edu.period)}
+                          onChange={(event) => updateEducation(edu.id, { currentlyStudying: event.target.checked, period: '' })}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                        Currently studying
+                      </label>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">Description</label>
+                        <textarea aria-label="Education description" value={edu.description || ''} onChange={(event) => updateEducation(edu.id, { description: event.target.value })} rows={2} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <ProfileDetail label="Institution" value={edu.institution} />
+                      <ProfileDetail label="Qualification" value={edu.qualification} />
+                      <ProfileDetail label="Programme / Major" value={edu.programme} />
+                      <ProfileDetail label="Location" value={edu.location} />
+                      <ProfileDetail label="Dates" value={formatEntryPeriod(edu.startDate, edu.endDate, edu.currentlyStudying ?? isCurrentPeriod(edu.period), edu.period)} />
+                      <ProfileDetail label="Grade" value={edu.grade} />
+                      <ProfileDetail label="Description" value={edu.description} />
+                    </div>
+                  )}
+                </article>
               ))}
             </section>
 
             <section className="bg-white rounded-xl border border-slate-200 p-6">
-              <div className="flex items-center gap-2 mb-4">
-                <Briefcase className="w-4 h-4 text-blue-600" />
-                <h2 className="text-sm font-bold text-slate-900">Work & Campus Experience</h2>
-              </div>
-              {(editing ? draft.workExperience : studentProfile.workExperience).map((exp) => (
-                <div key={exp.id} className="space-y-1">
-                  {editing ? <div className="grid gap-2"><input aria-label="Experience role" value={exp.role} onChange={e=>setDraft({...draft,workExperience:draft.workExperience.map(x=>x.id===exp.id?{...x,role:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><input aria-label="Employer" value={exp.organization} onChange={e=>setDraft({...draft,workExperience:draft.workExperience.map(x=>x.id===exp.id?{...x,organization:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><input aria-label="Experience period" value={exp.period} onChange={e=>setDraft({...draft,workExperience:draft.workExperience.map(x=>x.id===exp.id?{...x,period:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs"/><textarea aria-label="Experience details" value={exp.summary} onChange={e=>setDraft({...draft,workExperience:draft.workExperience.map(x=>x.id===exp.id?{...x,summary:e.target.value}:x)})} className="rounded border px-2 py-1 text-xs" rows={2}/></div> : <><p className="text-xs font-bold text-slate-900">{exp.role}</p><p className="text-xs text-slate-600">{exp.organization} · {exp.period}</p><p className="text-xs text-slate-500 leading-relaxed mt-1">{exp.summary}</p></>}
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Briefcase className="w-4 h-4 text-blue-600" />
+                  <h2 className="text-sm font-bold text-slate-900">Work & Campus Experience</h2>
                 </div>
+                {editing && <Button type="button" size="sm" variant="outline" onClick={addExperience}><Plus className="h-3.5 w-3.5" /> Add experience</Button>}
+              </div>
+              {(editing ? draft.workExperience : studentProfile.workExperience).length === 0 && (
+                <p className="text-sm text-slate-500">{editing ? 'Add a work experience entry to complete this section.' : 'No work or campus experience has been added yet.'}</p>
+              )}
+              {(editing ? draft.workExperience : studentProfile.workExperience).map((exp) => (
+                <article key={exp.id} className="mb-3 rounded-lg border border-slate-100 bg-slate-50 p-3 last:mb-0">
+                  {editing ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-bold text-slate-800">Work experience entry</h3>
+                        <button type="button" onClick={() => setDraft((current) => ({ ...current, workExperience: current.workExperience.filter((item) => item.id !== exp.id) }))} aria-label={`Remove work experience at ${exp.organization || 'this company'}`} className="rounded p-1 text-slate-400 hover:bg-white hover:text-red-600">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="grid gap-3 lg:grid-cols-2">
+                        <TextField label="Job title" value={exp.role || ''} onChange={(event) => updateExperience(exp.id, { role: event.target.value })} />
+                        <TextField label="Company" value={exp.organization || ''} onChange={(event) => updateExperience(exp.id, { organization: event.target.value })} />
+                        <TextField label="Employment type" value={exp.employmentType || ''} onChange={(event) => updateExperience(exp.id, { employmentType: event.target.value })} />
+                        <TextField label="Location" value={exp.location || ''} onChange={(event) => updateExperience(exp.id, { location: event.target.value })} />
+                        <div>
+                          <label className="ui-field__label" htmlFor={`work-arrangement-${exp.id}`}>Work arrangement</label>
+                          <select id={`work-arrangement-${exp.id}`} aria-label="Work arrangement" value={exp.workArrangement || ''} onChange={(event) => updateExperience(exp.id, { workArrangement: event.target.value })} className="ui-field__control">
+                            <option value="">Select arrangement</option>
+                            <option value="On-site">On-site</option>
+                            <option value="Remote">Remote</option>
+                            <option value="Hybrid">Hybrid</option>
+                          </select>
+                        </div>
+                        <TextField label="Start date" type="date" value={exp.startDate || ''} onChange={(event) => updateExperience(exp.id, { startDate: event.target.value, period: '' })} />
+                        <TextField label="End date" type="date" hint="Optional while working" value={exp.endDate || ''} onChange={(event) => updateExperience(exp.id, { endDate: event.target.value, period: '' })} />
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={exp.currentlyWorking ?? isCurrentPeriod(exp.period)}
+                          onChange={(event) => updateExperience(exp.id, { currentlyWorking: event.target.checked, period: '' })}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                        Currently working
+                      </label>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">Description</label>
+                        <textarea aria-label="Work experience description" value={exp.summary || ''} onChange={(event) => updateExperience(exp.id, { summary: event.target.value })} rows={3} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <ProfileDetail label="Job title" value={exp.role} />
+                      <ProfileDetail label="Company" value={exp.organization} />
+                      <ProfileDetail label="Employment type" value={exp.employmentType} />
+                      <ProfileDetail label="Location" value={exp.location} />
+                      <ProfileDetail label="Work arrangement" value={exp.workArrangement} />
+                      <ProfileDetail label="Dates" value={formatEntryPeriod(exp.startDate, exp.endDate, exp.currentlyWorking ?? isCurrentPeriod(exp.period), exp.period)} />
+                      <ProfileDetail label="Description" value={exp.summary} />
+                    </div>
+                  )}
+                </article>
               ))}
             </section>
           </div>
@@ -470,10 +746,7 @@ export const MyProfilePage: React.FC = () => {
               <h2 className="text-sm font-bold text-slate-900 mb-2">Technical & Professional Skills</h2>
               <div className="flex flex-wrap gap-1.5">
                 {(editing ? draft.skills : studentProfile.skills).map((skill) => (
-                  <span
-                    key={skill}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-xs font-medium text-slate-800"
-                  >
+                  <Badge key={skill} variant="neutral" className="rounded-md normal-case">
                     <span>{skill}</span>
                     {editing && (
                       <button
@@ -489,9 +762,12 @@ export const MyProfilePage: React.FC = () => {
                         ×
                       </button>
                     )}
-                  </span>
+                  </Badge>
                 ))}
               </div>
+              {(editing ? draft.skills : studentProfile.skills).length === 0 && (
+                <p className="text-xs text-slate-500">Add skills you can demonstrate in projects, coursework, or experience.</p>
+              )}
               {editing && (
                 <div className="mt-2.5 flex gap-2">
                   <input
@@ -501,13 +777,13 @@ export const MyProfilePage: React.FC = () => {
                     placeholder="Add skill (e.g. Docker)"
                     className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300"
                   />
-                  <button
+                  <Button
                     type="button"
                     onClick={handleAddSkill}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold"
+                    size="sm"
                   >
                     Add
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -521,6 +797,9 @@ export const MyProfilePage: React.FC = () => {
               <h2 className="text-sm font-bold text-slate-900">Certifications</h2>
             </div>
             <div className="space-y-3">
+              {(editing ? draft.certifications : studentProfile.certifications).length === 0 && (
+                <p className="text-sm text-slate-500">No certifications added yet. Include relevant credentials when available.</p>
+              )}
               {(editing ? draft.certifications : studentProfile.certifications).map((cert) => (
                 <div key={cert.id} className="text-xs">
                   {editing ? <div className="grid gap-2 sm:grid-cols-3"><input aria-label="Certificate name" value={cert.name} onChange={e=>setDraft({...draft,certifications:draft.certifications.map(x=>x.id===cert.id?{...x,name:e.target.value}:x)})} className="rounded border px-2 py-1"/><input aria-label="Certificate issuer" value={cert.issuer} onChange={e=>setDraft({...draft,certifications:draft.certifications.map(x=>x.id===cert.id?{...x,issuer:e.target.value}:x)})} className="rounded border px-2 py-1"/><input aria-label="Certificate date" value={cert.date} onChange={e=>setDraft({...draft,certifications:draft.certifications.map(x=>x.id===cert.id?{...x,date:e.target.value}:x)})} className="rounded border px-2 py-1"/></div> : <><p className="font-bold text-slate-900">{cert.name}</p><p className="text-slate-500">{cert.issuer} · {cert.date}</p></>}

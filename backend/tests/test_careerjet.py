@@ -34,6 +34,9 @@ class CareerjetErrorTests(unittest.TestCase):
         )
         self.environment.start()
         self.addCleanup(self.environment.stop)
+        self.ip_status = patch.object(main, "detect_backend_public_ip", return_value="203.0.113.10")
+        self.ip_status.start()
+        self.addCleanup(self.ip_status.stop)
 
     def test_ip_authorization_error_identifies_requester_ip(self) -> None:
         response = io.BytesIO(
@@ -72,6 +75,21 @@ class CareerjetErrorTests(unittest.TestCase):
 
         self.assertIn("API key is active", raised.exception.detail)
         self.assertIn("CAREERJET_PUBLISHER_URL", raised.exception.detail)
+
+    def test_ip_mismatch_returns_staff_message_and_logs_current_ip(self) -> None:
+        with patch.dict(os.environ, {"CAREERJET_USER_IP": "203.0.113.10"}), \
+             patch.object(main, "detect_backend_public_ip", return_value="198.51.100.8"), \
+             self.assertLogs(main.LOGGER, level="WARNING") as captured:
+            status = main.refresh_careerjet_ip_status()
+
+        self.assertFalse(status["matchesConfigured"])
+        self.assertEqual(status["message"], "Your public IP is 198.51.100.8. Update it in your CareerJet account and CAREERJET_USER_IP.")
+        self.assertIn("198.51.100.8", " ".join(captured.output))
+
+    def test_missing_configured_ip_is_reported_as_a_mismatch(self) -> None:
+        with patch.dict(os.environ, {"CAREERJET_USER_IP": ""}), patch.object(main, "detect_backend_public_ip", return_value="198.51.100.8"):
+            status = main.refresh_careerjet_ip_status()
+        self.assertEqual(status["message"], "Your public IP is 198.51.100.8. Update it in your CareerJet account and CAREERJET_USER_IP.")
 
 
 if __name__ == "__main__":

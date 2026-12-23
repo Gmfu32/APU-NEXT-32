@@ -1,171 +1,373 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Bell, ChevronDown, LogOut, Menu, Search } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  BookOpen,
+  Bot,
+  Briefcase,
+  Building2,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardCheck,
+  ClipboardList,
+  Compass,
+  Globe2,
+  Home,
+  LogOut,
+  Menu,
+  ShieldCheck,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { AdminPageId, AnyPageId, EmployerPageId, StudentPageId } from '../../types';
 
-interface TopHeaderProps {
-  onOpenMobileMenu: () => void;
+interface PortalNavItem {
+  id: AnyPageId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
 }
 
-export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
+const STUDENT_NAV_ITEMS: PortalNavItem[] = [
+  { id: 'dashboard' as StudentPageId, label: 'Dashboard', icon: Home },
+  { id: 'profile' as StudentPageId, label: 'My Profile', icon: User },
+  { id: 'opportunities' as StudentPageId, label: 'Internship Opportunities', icon: Briefcase },
+  { id: 'career-guidance' as StudentPageId, label: 'Career Guidance', icon: Compass },
+  { id: 'internship-reports' as StudentPageId, label: 'Internship Reports', icon: ClipboardCheck },
+];
+
+const ADMIN_NAV_ITEMS: PortalNavItem[] = [
+  { id: 'adm-dashboard' as AdminPageId, label: 'Dashboard', icon: Home },
+  { id: 'adm-company-approvals' as AdminPageId, label: 'Company Approvals', icon: ShieldCheck },
+  { id: 'adm-opportunities-discovery' as AdminPageId, label: 'Internship Discovery', icon: Globe2 },
+  { id: 'adm-opportunity-approvals' as AdminPageId, label: 'Opportunity Matching', icon: CheckCircle2 },
+  { id: 'adm-career-requests' as AdminPageId, label: 'Requests', icon: ClipboardList },
+  { id: 'adm-learning-resources' as AdminPageId, label: 'Learning Resources', icon: BookOpen },
+  { id: 'adm-internship-monitoring' as AdminPageId, label: 'Internship Reports', icon: ClipboardCheck },
+];
+
+const EMPLOYER_NAV_ITEMS: PortalNavItem[] = [
+  { id: 'emp-dashboard' as EmployerPageId, label: 'Dashboard', icon: Home },
+  { id: 'emp-profile' as EmployerPageId, label: 'Company Profile', icon: User },
+  { id: 'emp-post-opportunity' as EmployerPageId, label: 'Post a Listing', icon: Briefcase },
+  { id: 'emp-manage-opportunities' as EmployerPageId, label: 'My Listings', icon: Building2 },
+  { id: 'emp-applications' as EmployerPageId, label: 'Applicants', icon: Users },
+];
+
+const CAREER_GUIDANCE_OPTIONS: {
+  page: StudentPageId;
+  label: string;
+  href: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { page: 'career-guidance', label: 'Learn', href: '/career-guidance/learn', icon: BookOpen },
+  { page: 'career-guidance-support', label: 'Career Support', href: '/career-guidance/support', icon: Users },
+  { page: 'career-guidance-requests', label: 'My Requests', href: '/career-guidance/requests', icon: ClipboardList },
+];
+
+const CAREER_GUIDANCE_PAGE_IDS = CAREER_GUIDANCE_OPTIONS.map(({ page }) => page);
+
+interface TopHeaderProps {
+  assistantOpen: boolean;
+  onToggleAssistant: () => void;
+}
+
+export const TopHeader: React.FC<TopHeaderProps> = ({ assistantOpen, onToggleAssistant }) => {
   const {
     user,
     role,
+    activePage,
     logoutToAuthScreen,
     navigate,
-    opportunities,
     notifications,
   } = useApp();
 
-  const [query, setQuery] = useState('');
-  const [searchFocused, setSearchFocused] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const blurTimeout = useRef<number | null>(null);
+  const [careerGuidanceOpen, setCareerGuidanceOpen] = useState(false);
+  const careerGuidanceContainers = useRef<Array<HTMLDivElement | null>>([]);
+  const careerGuidanceTriggers = useRef<Array<HTMLButtonElement | null>>([]);
+  const mobileNavTrigger = useRef<HTMLButtonElement | null>(null);
 
-  const unreadNotifications = notifications.filter((n) => !n.read).length;
+  const navItems = role === 'admin'
+    ? ADMIN_NAV_ITEMS
+    : role === 'employer'
+      ? EMPLOYER_NAV_ITEMS
+      : STUDENT_NAV_ITEMS;
+  const dashboardPage: AnyPageId = role === 'admin'
+    ? 'adm-dashboard'
+    : role === 'employer'
+      ? 'emp-dashboard'
+      : 'dashboard';
+  const navLabel = role === 'admin'
+    ? 'Career Centre navigation'
+    : role === 'employer'
+      ? 'Employer navigation'
+      : 'Student navigation';
+  const unreadNotifications = notifications.filter((notification) => !notification.read).length;
 
-  const searchResults = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return opportunities
-      .filter((item) => !item.approvalStatus || item.approvalStatus === 'Approved')
-      .filter((item) => item.title.toLowerCase().includes(q) || item.company.toLowerCase().includes(q) || item.skills.some((skill) => skill.toLowerCase().includes(q)))
-      .slice(0, 6)
-      .map((item) => ({
-        id: `opp-${item.id}`,
-        title: item.title,
-        subtitle: `${item.company} · ${item.location}`,
-        category: 'Internship opportunity',
-        onSelect: () => {
-          navigate('opportunities', item.id);
-        },
-      }));
-  }, [query, opportunities, navigate]);
+  useEffect(() => {
+    if (!careerGuidanceOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && careerGuidanceContainers.current.some((container) => container?.contains(target))) return;
+      setCareerGuidanceOpen(false);
+    };
+    const handleFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (target instanceof Node && careerGuidanceContainers.current.some((container) => container?.contains(target))) return;
+      setCareerGuidanceOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setCareerGuidanceOpen(false);
+      careerGuidanceTriggers.current
+        .find((trigger) => trigger && trigger.getClientRects().length > 0)
+        ?.focus();
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [careerGuidanceOpen]);
+
+  const selectPage = (page: AnyPageId) => {
+    navigate(page);
+    setMobileNavOpen(false);
+    setCareerGuidanceOpen(false);
+  };
+
+  const selectCareerGuidancePage = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    page: StudentPageId,
+    mobile: boolean,
+  ) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(page);
+    setMobileNavOpen(false);
+    setCareerGuidanceOpen(false);
+    if (mobile) mobileNavTrigger.current?.focus();
+    else careerGuidanceTriggers.current[0]?.focus();
+  };
+
+  const renderNavItems = (mobile = false) => navItems.map(({ icon: Icon, id, label }) => {
+    const isCareerGuidance = role === 'student' && id === 'career-guidance';
+    const active = activePage === id
+      || (id === 'opportunities' && activePage === 'my-applications')
+      || (isCareerGuidance && CAREER_GUIDANCE_PAGE_IDS.some((page) => page === activePage));
+    const itemClassName = mobile
+      ? `flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold transition-colors duration-150 ${
+        active || (isCareerGuidance && careerGuidanceOpen)
+          ? 'bg-blue-50 text-blue-800'
+          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+      }`
+      : `relative inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 text-[12px] font-semibold transition-colors duration-150 2xl:px-2 ${
+        active || (isCareerGuidance && careerGuidanceOpen)
+          ? 'bg-blue-50 text-blue-800 after:absolute after:inset-x-3 after:-bottom-[12px] after:h-0.5 after:rounded-full after:bg-blue-600'
+          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+      }`;
+
+    if (isCareerGuidance) {
+      const refIndex = mobile ? 1 : 0;
+      const menuId = `career-guidance-dropdown-${mobile ? 'mobile' : 'desktop'}`;
+      return (
+        <div
+          key={id}
+          ref={(element) => { careerGuidanceContainers.current[refIndex] = element; }}
+          className={`relative ${mobile ? 'w-full' : ''}`}
+        >
+          <button
+            ref={(element) => { careerGuidanceTriggers.current[refIndex] = element; }}
+            type="button"
+            onClick={() => setCareerGuidanceOpen((open) => !open)}
+            aria-current={activePage === id || CAREER_GUIDANCE_PAGE_IDS.some((page) => page === activePage) ? 'page' : undefined}
+            aria-expanded={careerGuidanceOpen}
+            aria-controls={menuId}
+            className={itemClassName}
+          >
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{label}</span>
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${careerGuidanceOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+          </button>
+          {careerGuidanceOpen && (
+            <div
+              id={menuId}
+              role="group"
+              aria-label="Career Guidance pages"
+              className={`absolute top-full z-50 mt-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ${
+                mobile ? 'left-0 w-[min(18rem,calc(100vw-1rem))]' : 'left-1/2 w-56 -translate-x-1/2'
+              }`}
+            >
+              {CAREER_GUIDANCE_OPTIONS.map(({ page, label: optionLabel, href, icon: OptionIcon }) => {
+                const optionActive = activePage === page;
+                return (
+                  <a
+                    key={page}
+                    href={href}
+                    onClick={(event) => selectCareerGuidancePage(event, page, mobile)}
+                    aria-current={optionActive ? 'page' : undefined}
+                    className={`flex min-h-10 items-center gap-2.5 rounded-lg px-3 text-sm font-semibold transition-colors ${
+                      optionActive ? 'bg-blue-50 text-blue-800' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <OptionIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{optionLabel}</span>
+                  </a>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <button
+        key={id}
+        type="button"
+        onClick={() => selectPage(id)}
+        aria-current={active ? 'page' : undefined}
+        className={itemClassName}
+      >
+        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    );
+  });
+
+  const desktopNavVisibility = 'hidden xl:flex';
+  const compactNavVisibility = 'xl:hidden';
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 py-3">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 flex-1 max-w-xl relative">
+    <header className="portal-navigation sticky top-0 z-40 w-full border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur-md">
+      <div className="relative mx-auto max-w-[1600px] px-2 sm:px-4 lg:px-6">
+        <div className="flex h-16 items-center gap-2 sm:gap-3">
           <button
             type="button"
-            onClick={onOpenMobileMenu}
-            className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-            aria-label="Open navigation menu"
+            onClick={() => selectPage(dashboardPage)}
+            aria-label={`Go to ${role === 'admin' ? 'Career Centre' : role === 'employer' ? 'Employer' : 'Student'} dashboard`}
+            className="portal-navigation__brand flex min-w-0 shrink-0 items-center gap-2 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:gap-2.5"
           >
-            <Menu className="w-5 h-5" />
+            <img
+              src="/assets/aistudio/Apu_Logo_9c651e3c.jpg"
+              alt=""
+              className="portal-navigation__logo h-9 w-9 shrink-0 rounded-full bg-[#0D1526] object-cover"
+            />
+            <span className="min-w-0">
+              <span className="portal-navigation__brand-name block whitespace-nowrap text-sm font-extrabold leading-tight tracking-wide text-[#0D1526] sm:text-base">APU NEXT</span>
+              <span className="mt-0.5 hidden whitespace-nowrap text-[10px] font-medium leading-tight text-slate-500 sm:block">Your Career. Our Support.</span>
+            </span>
           </button>
 
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => {
-                if (blurTimeout.current) window.clearTimeout(blurTimeout.current);
-                setSearchFocused(true);
-              }}
-              onBlur={() => {
-                blurTimeout.current = window.setTimeout(() => setSearchFocused(false), 180);
-              }}
-              placeholder="Search internship opportunities"
-              className="w-full pl-10 pr-4 py-2 text-sm bg-slate-100/80 hover:bg-slate-100 focus:bg-white rounded-lg border border-transparent focus:border-blue-500 focus:outline-none transition-colors text-slate-900 placeholder:text-slate-400"
-            />
-
-            {searchFocused && query.trim().length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-xl border border-slate-200 shadow-lg overflow-hidden z-50">
-                {searchResults.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-slate-500">
-                    No internship opportunities found for "{query}".
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-                    {searchResults.map((res) => (
-                      <li key={res.id}>
-                        <button
-                          type="button"
-                          onMouseDown={() => {
-                            res.onSelect();
-                            setQuery('');
-                            setSearchFocused(false);
-                          }}
-                          className="w-full text-left px-4 py-2.5 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900 truncate">{res.title}</p>
-                            <p className="text-[11px] text-slate-500 truncate">{res.subtitle}</p>
-                          </div>
-                          <span className="text-[11px] text-blue-600 font-medium shrink-0">
-                            {res.category}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 shrink-0">
-          {role === 'student' && <button
-            type="button"
-            onClick={() => {
-              navigate('notifications');
-            }}
-            className="relative p-2 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
-            aria-label="Open notifications"
+          <nav
+            aria-label={navLabel}
+            className={`min-w-0 flex-1 items-center justify-center gap-0 ${desktopNavVisibility}`}
           >
-            <Bell className="w-5 h-5" />
-            {unreadNotifications > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono tabular-nums font-bold flex items-center justify-center">
-                {unreadNotifications}
-              </span>
-            )}
-          </button>}
+            {renderNavItems()}
+          </nav>
 
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setAccountOpen((prev) => !prev)}
-              className="flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-lg hover:bg-slate-100 transition-colors"
-            >
-              <div className="w-8 h-8 rounded-full bg-[#0D1526] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                {user.initials}
-              </div>
-              <div className="hidden sm:block text-left">
-                <p className="text-xs font-bold text-slate-900 leading-tight whitespace-nowrap">
-                  {user.name}
-                </p>
-                <p className="text-[11px] text-slate-500 leading-tight max-w-[140px] truncate">
-                  {user.subtitle}
-                </p>
-              </div>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            </button>
-
-            {accountOpen && (
-              <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl border border-slate-200 shadow-lg py-2 z-50">
-                <div className="px-4 py-2 border-b border-slate-100">
-                  <p className="text-xs font-bold text-slate-900">{user.name}</p>
-                  <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
-                </div>
-
+          <div className="portal-navigation__tools ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {role === 'student' && (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setAccountOpen(false);
-                    logoutToAuthScreen();
-                  }}
-                  className="w-full px-4 py-2 text-left text-xs font-medium text-red-600 hover:bg-red-50 flex items-center gap-2"
+                  onClick={onToggleAssistant}
+                  className={`portal-navigation__icon-button grid h-9 w-9 place-items-center rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    assistantOpen ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                  aria-label={assistantOpen ? 'Close APU NEXT assistant' : 'Open APU NEXT assistant'}
+                  aria-expanded={assistantOpen}
                 >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out</span>
+                  <Bot className="h-5 w-5" aria-hidden="true" />
                 </button>
-              </div>
+                <button
+                  type="button"
+                  onClick={() => selectPage('notifications')}
+                  className="portal-navigation__icon-button relative grid h-9 w-9 place-items-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+                  aria-label="Open notifications"
+                >
+                  <Bell className="h-5 w-5" aria-hidden="true" />
+                  {unreadNotifications > 0 && (
+                    <span className="absolute right-1 top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[9px] font-bold leading-none text-white">
+                      {unreadNotifications}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen((open) => !open);
+                setCareerGuidanceOpen(false);
+              }}
+              ref={mobileNavTrigger}
+              className={`portal-navigation__icon-button grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${compactNavVisibility}`}
+              aria-label={mobileNavOpen ? 'Close portal navigation' : 'Open portal navigation'}
+              aria-expanded={mobileNavOpen}
+              aria-controls="portal-mobile-navigation"
+            >
+              {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((open) => !open)}
+                aria-label={`Account menu for ${user.name}`}
+                aria-expanded={accountOpen}
+                className="portal-navigation__account-button flex h-9 items-center gap-1 rounded-lg px-1 transition-colors hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 sm:gap-2 sm:px-2"
+              >
+                <span className="portal-navigation__account-avatar grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-100 text-xs font-bold text-[#0D1526]">
+                  {user.initials}
+                </span>
+                <span className="hidden max-w-28 text-left md:block">
+                  <span className="block truncate text-xs font-bold leading-tight text-slate-900">{user.name}</span>
+                  <span className="mt-0.5 block truncate text-[10px] leading-tight text-slate-500">{user.subtitle}</span>
+                </span>
+                <ChevronDown className="hidden h-3.5 w-3.5 shrink-0 text-slate-500 sm:block" aria-hidden="true" />
+              </button>
+
+              {accountOpen && (
+                <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white py-2 shadow-xl">
+                  <div className="border-b border-slate-100 px-4 py-2">
+                    <p className="truncate text-xs font-bold text-slate-900">{user.name}</p>
+                    <p className="truncate text-[11px] text-slate-500">{user.email}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      logoutToAuthScreen();
+                    }}
+                    className="flex min-h-10 w-full items-center gap-2 px-4 text-left text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    Sign Out
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
+
+        <nav
+          id="portal-mobile-navigation"
+          aria-label={navLabel}
+          aria-hidden={!mobileNavOpen}
+          inert={!mobileNavOpen}
+          className={`${mobileNavOpen ? 'block' : 'hidden'} border-t border-slate-100 py-2 ${compactNavVisibility}`}
+        >
+          <div className="grid gap-1 sm:grid-cols-2">
+            {renderNavItems(true)}
+          </div>
+        </nav>
       </div>
     </header>
   );
