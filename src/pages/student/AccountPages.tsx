@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, HelpCircle, Lock, Mail, Send, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, HelpCircle, Lock, Send, ShieldCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { API_CONFIG } from '../../services/apiClient';
 
@@ -147,7 +147,7 @@ export const HelpSupportPage: React.FC = () => {
     },
     {
       q: 'How can I contact the Career Centre?',
-      a: 'You can contact APU through the official university contact page or email the Career Centre at apucc@apu.edu.my. The APU contact page is linked below.',
+      a: 'You can contact the Career Centre through the official APU contact page linked below.',
     },
     {
       q: 'What should I bring when meeting the Career Centre?',
@@ -192,10 +192,6 @@ export const HelpSupportPage: React.FC = () => {
             Asia Pacific University of Technology & Innovation<br />
             Technology Park Malaysia, Bukit Jalil<br />
             57000 Kuala Lumpur, Malaysia
-          </p>
-          <p className="text-slate-600 flex items-center gap-1.5">
-            <Mail className="w-3.5 h-3.5 text-slate-400" />
-            <a href="mailto:apucc@apu.edu.my" className="hover:text-blue-700">apucc@apu.edu.my</a>
           </p>
           <a href="https://new.apu.edu.my/connect" target="_blank" rel="noreferrer" className="inline-flex text-xs font-bold text-blue-700 hover:underline">Official APU contact page →</a>
         </section>
