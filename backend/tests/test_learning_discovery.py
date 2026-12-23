@@ -18,7 +18,7 @@ class FakeProvider:
     def search(self, query, *, include_domains, start_date, end_date, country):
         self.calls.append({"query": query, "domains": include_domains, "start": start_date, "end": end_date, "country": country})
         for key, results in self.results_by_track.items():
-            if key in query and (include_domains is not None or key != "restricted-empty"):
+            if key in query:
                 return results
         return []
 
@@ -32,7 +32,7 @@ def page(url, title="Item"):
 
 class EventDiscoveryTests(unittest.TestCase):
     def run_events(self, decisions_by_track, results_by_track=None):
-        provider = FakeProvider(results_by_track or {
+        provider = FakeProvider(results_by_track if results_by_track is not None else {
             "meetup workshop": [page("https://lu.ma/kl-ai", "KL AI meetup"), page("https://lu.ma/old", "Old meetup"), page("https://lu.ma/penang", "Penang meetup")],
             "webinar": [page("https://events.microsoft.com/live", "Azure student webinar")],
             "online course": [page("https://www.coursera.org/learn/ml", "Machine Learning")],
