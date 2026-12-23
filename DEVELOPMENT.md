@@ -67,6 +67,15 @@ The event-interest form is a student-side confirmation flow and does not reserve
 
 Resume parsing accepts text-based PDF or DOCX and returns suggested fields for a student review step. It is heuristic extraction, so students must correct fields before saving; scanned PDFs and complex layouts can be missed. The uploaded CV used for parsing is not persisted by the profile parser.
 
+## Learning Resources discovery
+
+Career Centre staff can search for content in every Learning Resources category from **Learning Resources**. YouTube uses `YOUTUBE_API_KEY`; news, events and courses, and CV, interview and skills guidance use Exa (`EXA_API_KEY`) with Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`). Each search takes one programme and one city, and returns suggestions only: staff open a suggestion in the resource form, check it against its source, then save, submit, and publish it as usual.
+
+- **Events & courses** searches APU events first, then in-person events in the chosen city, online live sessions, and self-paced courses. Listing, group, social, and job pages are dropped before Gemini; Gemini reads the event date, time, and venue from the page, and events without a clear date, already over, or more than 120 days away are left out. APU events are listed first; on-campus APU events still need a venue type and room before saving.
+- **CV, interview & skills** searches CV guides and template sites, interview preparation (tagged technical or behavioural), and the skills employers in the chosen country ask for. Country-specific guidance is listed first; personal CV files and job adverts are dropped.
+
+Every search is logged in `learning_resource_discovery_runs` with its queries, filtered pages and reasons. Published events drop off the student Learn page after their last day. Searches run when staff press the button; there is no weekly schedule yet.
+
 ## Before public hosting
 
 - Create a Supabase project and use its PostgreSQL connection string.
