@@ -83,7 +83,7 @@ export const AuthPortal: React.FC = () => {
                   height={308}
                   className="h-10 w-auto object-contain sm:h-12"
                 />
-                <span className="mt-1 block text-sm font-extrabold leading-none tracking-[0.18em] text-amber-500 sm:text-base">
+                <span className="mt-1.5 block text-sm font-extrabold leading-none tracking-[.18em] text-amber-500">
                   APU NEXT
                 </span>
               </span>
