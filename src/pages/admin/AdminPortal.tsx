@@ -8,6 +8,7 @@ import { AdminRecordDetail } from './AdminRecordDetail';
 import { OpportunitiesDiscoveryPage } from './OpportunitiesDiscoveryPage';
 import { LearningResourcesPage } from './LearningResourcesPage';
 import { CareerSupportAdminPage } from './CareerSupportAdminPage';
+import { CareerCentreDashboard } from './dashboard/CareerCentreDashboard';
 import { Button, StatePanel } from '../../components/common/ui';
 
 interface AdminPortalProps {
@@ -16,8 +17,6 @@ interface AdminPortalProps {
 
 type MatchRow = { id: string; name: string; programme: string; matchedSkills: string[]; score: number; response: string | null };
 type InternshipReport = { id: string; studentId: string; studentName?: string; studentEmail?: string; phase: 'part1' | 'part2'; status: string; note: string; reviewerComment: string; updatedAt: string; files: Array<{ id: string; requirementId: string; fileName: string; status: string; reviewerComment: string }> };
-type AdminDashboardStats = { students: number; employers: number; vacancies: number };
-type DashboardUser = { id: string; name: string; role: string; email: string };
 type EmployerRecord = { id: string; companyName: string; email: string; profile: { companyName?: string; employerCount?: number; location?: string; website?: string; description?: string }; approvalStatus: 'Pending' | 'Approved' | 'Rejected'; createdAt: string; listings: Opportunity[] };
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
@@ -50,12 +49,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   const [internshipReportsError, setInternshipReportsError] = useState('');
   const [internshipReportsReloadKey, setInternshipReportsReloadKey] = useState(0);
   const [reportComments, setReportComments] = useState<Record<string, string>>({});
-  const [dashboardStats, setDashboardStats] = useState<AdminDashboardStats>({ students: 0, employers: 0, vacancies: 0 });
-  const [dashboardUsers, setDashboardUsers] = useState<DashboardUser[]>([]);
-  const [dashboardLoading, setDashboardLoading] = useState(false);
-  const [dashboardError, setDashboardError] = useState('');
-  const [dashboardReloadKey, setDashboardReloadKey] = useState(0);
-  const [dashboardView, setDashboardView] = useState<'students' | 'employers' | 'vacancies' | null>(null);
   const [employerRecords, setEmployerRecords] = useState<EmployerRecord[]>([]);
   const [employerRecordsLoading, setEmployerRecordsLoading] = useState(false);
   const [employerRecordsError, setEmployerRecordsError] = useState('');
@@ -142,30 +135,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
       .finally(() => { if (mounted) setInternshipReportsLoading(false); });
     return () => { mounted = false; };
   }, [page, internshipReportsReloadKey, showToast]);
-
-  useEffect(() => {
-    if (API_CONFIG.useMockData || page !== 'adm-dashboard') return;
-    let mounted = true;
-    setDashboardLoading(true);
-    setDashboardError('');
-    void Promise.all([
-      apiRequest<AdminDashboardStats>('/admin/dashboard/stats'),
-      apiRequest<DashboardUser[]>('/community/users'),
-    ]).then(([statsResult, usersResult]) => {
-        if (mounted) {
-          setDashboardStats(statsResult.data);
-          setDashboardUsers(usersResult.data);
-        }
-      })
-      .catch(error => {
-        if (!mounted) return;
-        const message = error instanceof Error ? error.message : 'Dashboard statistics could not be loaded';
-        setDashboardError(message);
-        showToast(message);
-      })
-      .finally(() => { if (mounted) setDashboardLoading(false); });
-    return () => { mounted = false; };
-  }, [page, dashboardReloadKey, showToast]);
 
   const reviewInternshipReport = async (id: string, status: 'Approved' | 'Changes Requested') => {
     try {
@@ -257,32 +226,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   if (page === 'adm-learning-resources') return <LearningResourcesPage />;
   if (page === 'adm-opportunities-discovery' || page === 'adm-careerjet-discovery') return <OpportunitiesDiscoveryPage />;
 
-  if (page === 'adm-dashboard') return <div className="mx-auto max-w-4xl space-y-5">
+  if (page === 'adm-dashboard') return <div className="space-y-6">
     <section className="relative isolate overflow-hidden rounded-2xl bg-gradient-to-br from-[#0D1526] via-[#152c60] to-blue-700 p-6 text-white shadow-sm sm:p-8">
       {!campusImageFailed && <img src="/assets/aistudio/Apu_campus_1e9018be.jpg" alt="APU campus" onError={() => setCampusImageFailed(true)} className="absolute inset-0 z-0 h-full w-full object-cover object-center" />}
       <div className="absolute inset-0 z-10 bg-gradient-to-r from-[#0D1526]/95 via-[#10234b]/85 to-blue-800/65" />
       <div className="relative z-20">
-        <p className="text-xs font-semibold uppercase tracking-wide text-blue-200">Career Centre</p>
-        <h1 className="mt-2 text-2xl font-bold">Opportunity matching</h1>
-        <p className="mt-2 max-w-xl text-sm leading-relaxed text-blue-100">Add a listing. The system checks the student profile and shows it only when the fit score is 80 or higher.</p>
+        <h1 className="text-2xl font-bold">Career Centre dashboard</h1>
+        <p className="mt-2 max-w-xl text-sm leading-relaxed text-blue-100">Students, companies, internships, learning resources and Career Support in one place. A listing reaches a student when their fit score is 80 or higher.</p>
         <button type="button" onClick={() => navigate('adm-opportunity-approvals')} className="mt-5 rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-blue-800 hover:bg-blue-50">Create or manage listings</button>
       </div>
     </section>
-    {dashboardLoading ? (
-      <StatePanel kind="loading" title="Loading Career Centre overview" description="Fetching account and vacancy totals." />
-    ) : dashboardError ? (
-      <StatePanel kind="error" title="Dashboard data could not load" description={dashboardError} action={<Button onClick={() => setDashboardReloadKey(key => key + 1)}>Try again</Button>} />
-    ) : <section className="grid gap-4 sm:grid-cols-3">
-      {[
-        { label: 'Registered students', value: dashboardStats.students, tone: 'text-blue-700', icon: Users, view: 'students' as const },
-        { label: 'Registered employers', value: dashboardStats.employers, tone: 'text-emerald-700', icon: Building2, view: 'employers' as const },
-        { label: 'Active vacancies', value: dashboardStats.vacancies, tone: 'text-amber-700', icon: BriefcaseBusiness, view: 'vacancies' as const },
-      ].map(stat => { const Icon = stat.icon; return <button type="button" key={stat.label} onClick={() => setDashboardView(stat.view)} className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md dark-stat-card"><div className="flex items-center justify-between"><p className="text-sm font-semibold text-slate-600">{stat.label}</p><Icon size={19} className={stat.tone} /></div><p className={`mt-3 text-3xl font-extrabold ${stat.tone}`}>{stat.value}</p><p className="mt-1 text-xs text-slate-500">Click to view details</p></button>; })}
-    </section>}
-    {!dashboardLoading && !dashboardError && dashboardView && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">Dashboard details</p><h2 className="mt-1 text-lg font-bold text-slate-900">{dashboardView === 'students' ? 'Registered students' : dashboardView === 'employers' ? 'Registered employers' : 'Active vacancies'}</h2></div><button type="button" onClick={() => setDashboardView(null)} className="text-sm font-bold text-slate-500 hover:text-slate-900">Close</button></div>
-      {dashboardView === 'vacancies' ? <div className="mt-4 grid gap-3 md:grid-cols-2">{staffListings.map(item => <button type="button" key={item.id} onClick={() => setSelectedRecord({ kind: 'vacancy', id: item.id })} className="rounded-xl border border-slate-200 p-4 text-left transition hover:border-blue-300 hover:bg-blue-50"><p className="text-xs font-semibold text-blue-700">{item.company}</p><h3 className="mt-1 font-bold text-slate-900">{item.title}</h3><p className="mt-1 text-xs text-slate-500">{item.location} · {item.roleType}</p><span className="mt-2 inline-block text-xs font-bold text-blue-700">View vacancy details →</span></button>)}{staffListings.length === 0 && <p className="mt-4 text-sm text-slate-500">No approved vacancies are currently available.</p>}</div> : <div className="mt-4 grid gap-2 md:grid-cols-2">{dashboardUsers.filter(item => dashboardView === 'students' ? item.role === 'Student' : item.role === 'Employer').map(item => <button type="button" key={item.id} onClick={() => setSelectedRecord({ kind: dashboardView === 'students' ? 'student' : 'company', id: item.id })} className="rounded-xl border border-slate-200 p-3 text-left transition hover:border-blue-300 hover:bg-blue-50"><p className="font-semibold text-slate-900">{item.name}</p><p className="text-xs text-slate-500">{item.email}</p><span className="mt-1 inline-block text-xs font-bold text-blue-700">View profile →</span></button>)}{dashboardUsers.filter(item => dashboardView === 'students' ? item.role === 'Student' : item.role === 'Employer').length === 0 && <p className="text-sm text-slate-500">No registered {dashboardView} are currently in the database.</p>}</div>}
-    </section>}
+    <CareerCentreDashboard onOpenStudent={id => setSelectedRecord({ kind: 'student', id })} />
   </div>;
 
   if (page === 'adm-company-approvals') return <section className="mx-auto max-w-5xl space-y-5">
