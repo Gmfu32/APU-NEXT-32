@@ -257,6 +257,72 @@ class LiveMatchingTests(DemoWorldTestCase):
         post.assert_not_called()
 
 
+class DemoTagTests(DemoWorldTestCase):
+    def test_staff_pages_say_which_records_are_demo(self) -> None:
+        self.seed()
+        overview = main.admin_dashboard_overview(account=self.staff)
+        for key in ("students", "employers", "opportunities", "resources"):
+            flags = {row["id"]: row["isDemo"] for row in overview[key]}
+            self.assertTrue(any(flags.values()), key)
+            self.assertTrue(all(flag == row_id.startswith(demo_world.PREFIX) for row_id, flag in flags.items()), key)
+        companies = {item["id"]: item for item in main.list_employers(account=self.staff)}
+        self.assertTrue(companies[demo_world.employer_id("sentul")]["isDemo"])
+        self.assertFalse(companies[self.real_employer.id]["isDemo"])
+        self.assertTrue(all(listing["isDemoListing"] for listing in companies[demo_world.employer_id("sentul")]["listings"]))
+        self.assertTrue(main.get_admin_student_detail(demo_world.student_id("reem"), account=self.staff)["account"]["isDemo"])
+        self.assertFalse(main.get_admin_student_detail(self.real_student.id, account=self.staff)["account"]["isDemo"])
+        self.assertTrue(all(item["isDemo"] for item in main.admin_learning_resources(account=self.staff)))
+
+
+class DemoTagAccuracyTests(DemoWorldTestCase):
+    """Every record each portal shows carries the Demo flag exactly when it is a demo record."""
+
+    def check(self, rows, flag, truth, kind):
+        tagged = {key for key, value in ((row["id"] if "id" in row else row["applicationId"], flag(row)) for row in rows) if value}
+        self.assertEqual(tagged, truth, kind)
+        return len(tagged)
+
+    def test_every_tag_matches_the_is_demo_column(self) -> None:
+        self.seed()
+        with Session(self.engine) as db:
+            demo = lambda model: {row.id for row in db.scalars(select(model).where(model.is_demo.is_(True))).all()}
+            demo_students = {row.id for row in db.scalars(select(main.Account).where(main.Account.is_demo.is_(True), main.Account.role == "student")).all()}
+            demo_companies = {row.id for row in db.scalars(select(main.Account).where(main.Account.is_demo.is_(True), main.Account.role == "employer")).all()}
+            demo_listings, demo_resources, demo_reports = demo(main.OpportunityRecord), demo(main.LearningResource), demo(main.InternshipReport)
+            staff_demo_bookings = {row.id for row in db.scalars(select(main.CareerSupportBooking).where(main.CareerSupportBooking.is_demo.is_(True), main.CareerSupportBooking.provider == "staff")).all()}
+            by_status = {status: {row.id for row in db.scalars(select(main.OpportunityRecord).where(main.OpportunityRecord.status == status, main.OpportunityRecord.is_demo.is_(True))).all()} for status in ("Approved", "Pending Review", "Rejected")}
+            careerjet = {row.id for row in db.scalars(select(main.OpportunityRecord).where(main.OpportunityRecord.is_demo.is_(True))).all() if row.data.get("sourceType") == "careerjet"}
+            exa = {row.id for row in db.scalars(select(main.OpportunityRecord).where(main.OpportunityRecord.is_demo.is_(True))).all() if row.data.get("sourceType") == "web_search"}
+            published = {row.id for row in db.scalars(select(main.LearningResource).where(main.LearningResource.is_demo.is_(True), main.LearningResource.status == "Published")).all()}
+        overview = main.admin_dashboard_overview(account=self.staff)
+        counts = {
+            "students": self.check(overview["students"], lambda row: row["isDemo"], demo_students, "students"),
+            "companies": self.check(main.list_employers(account=self.staff), lambda row: row["isDemo"], demo_companies, "companies"),
+            "learning resources": self.check(main.admin_learning_resources(account=self.staff), lambda row: row["isDemo"], demo_resources, "resources"),
+            "internship reports": self.check(main.admin_internship_reports(account=self.staff), lambda row: row["isDemo"], demo_reports, "reports"),
+            "staff bookings": self.check(main.list_staff_support_bookings(account=self.staff), lambda row: row["isDemo"], staff_demo_bookings, "bookings"),
+        }
+        for status, truth in by_status.items():
+            counts[f"listings {status}"] = self.check(main.list_opportunities(status=status, account=self.staff), lambda row: row.get("isDemoListing"), truth, status)
+        counts["careerjet"] = self.check([row["opportunity"] for row in main.list_careerjet_opportunities(status="all", account=self.staff)["opportunities"]], lambda row: row.get("isDemoListing"), careerjet, "careerjet")
+        counts["exa"] = self.check([row["opportunity"] for row in main.list_web_search_opportunities(account=self.staff)["opportunities"]], lambda row: row.get("isDemoListing"), exa, "exa")
+        self.check(main.student_learning_resources(account=self.real_student), lambda row: row["isDemo"], published, "student Learn")
+        self.check(main.list_opportunities(account=self.real_student), lambda row: row.get("isDemoListing"), by_status["Approved"], "student feed")
+        mine = main.list_support_bookings(account=self.account(demo_world.student_id("weijie")))
+        self.assertTrue(all(row["isDemo"] for row in mine["sent"] + mine["received"]))
+        self.assertTrue(all(row["isDemo"] for row in main.search_support_peers(q="", account=self.real_student)))
+        employer = self.account(demo_world.employer_id("sentul"))
+        self.assertTrue(main.get_employer_profile(account=employer)["isDemo"])
+        self.assertFalse(main.get_employer_profile(account=self.account(self.real_employer.id))["isDemo"])
+        applicants = main.employer_applications(demo_world.listing_id("sentul-da"), account=employer)
+        self.assertTrue(applicants and all(row["isDemo"] and row["student"]["isDemo"] for row in applicants))
+        real_applicants = main.employer_applications("employer-real", account=self.account(self.real_employer.id))
+        self.assertTrue(real_applicants and not any(row["isDemo"] for row in real_applicants))
+        self.assertEqual(counts["students"], 32)
+        self.assertEqual(counts["companies"], 6)
+        print("Demo tag counts:", counts)
+
+
 class MatchScoreTests(unittest.TestCase):
     def test_half_scores_round_up_like_the_browser(self) -> None:
         # Half the keywords: 35 + 17.5. The browser's Math.round gives 53, so the server must too.

@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { DemoTag } from '../../../components/common/DemoTag';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, FileText, MapPin, MessagesSquare, X } from 'lucide-react';
 import { DashboardBooking, DashboardStudent, shortProgramme } from './model';
@@ -31,7 +32,7 @@ export const StudentPanel: React.FC<{ student: DashboardStudent; bookings: Dashb
       <header className="sticky top-0 z-10 flex items-start gap-3 border-b border-slate-200 bg-white px-5 py-4">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-slate-900 text-sm font-semibold text-white">{initials(student.name) || '?'}</span>
         <div className="min-w-0 flex-1">
-          <h2 id="student-panel-title" className="truncate text-lg font-bold text-slate-900">{student.name}</h2>
+          <h2 id="student-panel-title" className="truncate text-lg font-bold text-slate-900">{student.name}<DemoTag show={student.isDemo} /></h2>
           <p className="truncate text-sm text-slate-500">{student.email}</p>
         </div>
         <button type="button" onClick={onClose} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"><X size={17} /></button>
@@ -65,7 +66,7 @@ export const StudentPanel: React.FC<{ student: DashboardStudent; bookings: Dashb
           <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
             {items.map((item) => <li key={item.id} className="flex items-center gap-3 px-3 py-2.5">
               <div className="min-w-0 flex-1"><p className="text-sm text-slate-900">{when(item.scheduledAt)}</p><p className="text-xs text-slate-500">{item.provider === 'peer' ? (item.recipientId === student.id ? 'Asked by another student' : 'With another student') : 'With Career Centre staff'}{item.interviewType ? ` · ${item.interviewType}` : ''}</p></div>
-              <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${stageTone[item.stage]}`}>{item.stage}</span>
+              <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${stageTone[item.stage]}`}>{item.stage}</span><DemoTag show={item.isDemo} className="" />
             </li>)}
             {items.length === 0 && <li className="px-3 py-3 text-sm text-slate-500">No requests.</li>}
           </ul>

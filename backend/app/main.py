@@ -915,14 +915,14 @@ def get_employer_profile(account: Account = Depends(require_role("employer"))) -
         "website": "",
         "description": "",
     }
-    return {**profile, "approvalStatus": account.approval_status, "createdAt": account.created_at.isoformat()}
+    return {**profile, "approvalStatus": account.approval_status, "createdAt": account.created_at.isoformat(), "isDemo": bool(account.is_demo)}
 
 
 @app.get("/api/v1/admin/employers/pending")
 def list_pending_employers(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
     with Session(engine) as db:
         employers = db.scalars(select(Account).where(Account.role == "employer", Account.approval_status == "Pending").order_by(Account.created_at)).all()
-        return [{"id": item.id, "companyName": item.name, "email": item.email, "profile": item.employer_profile or {}, "createdAt": item.created_at.isoformat()} for item in employers]
+        return [{"id": item.id, "companyName": item.name, "email": item.email, "profile": item.employer_profile or {}, "createdAt": item.created_at.isoformat(), "isDemo": bool(item.is_demo)} for item in employers]
 
 
 @app.get("/api/v1/admin/employers")
@@ -938,6 +938,7 @@ def list_employers(account: Account = Depends(require_role("admin"))) -> list[di
                 "profile": item.employer_profile or {},
                 "approvalStatus": item.approval_status,
                 "createdAt": item.created_at.isoformat(),
+                "isDemo": bool(item.is_demo),
                 "listings": [
                     opportunity.data
                     for opportunity in opportunities
@@ -968,6 +969,7 @@ def get_admin_employer_detail(employer_id: str, account: Account = Depends(requi
             "createdAt": employer.created_at.isoformat(),
             "approvalReviewedAt": None,
             "reviewNotes": None,
+            "isDemo": bool(employer.is_demo),
             "listings": listings,
         }
 
@@ -1273,7 +1275,8 @@ def internship_report_result(db: Session, report: InternshipReport, student: Acc
         "updatedAt": report.updated_at.isoformat(),
         "submittedAt": report.submitted_at.isoformat() if report.submitted_at else None,
         "reviewedAt": report.reviewed_at.isoformat() if report.reviewed_at else None,
-        "files": [{"id": item.id, "requirementId": item.requirement_id, "fileName": item.file_name, "uploadedAt": item.uploaded_at.isoformat(), "status": item.status, "reviewerComment": item.reviewer_comment} for item in files],
+        "files": [{"id": item.id, "requirementId": item.requirement_id, "fileName": item.file_name, "uploadedAt": item.uploaded_at.isoformat(), "status": item.status, "reviewerComment": item.reviewer_comment, "isDemo": bool(item.is_demo)} for item in files],
+        "isDemo": bool(report.is_demo),
     }
 
 
@@ -1443,6 +1446,7 @@ def get_admin_student_detail(student_id: str, account: Account = Depends(require
                 "email": student_account.email,
                 "createdAt": student_account.created_at.isoformat(),
                 "status": "Active",
+                "isDemo": bool(student_account.is_demo),
             },
             "profile": {
                 **student.data,
@@ -2140,6 +2144,7 @@ def _booking_result(db: Session, booking: CareerSupportBooking, viewer_side: str
         "createdAt": career_support.iso_utc(booking.created_at),
         "updatedAt": career_support.iso_utc(booking.updated_at),
         "viewerSide": viewer_side,
+        "isDemo": bool(booking.is_demo),
         "actions": career_support.available_actions(booking.status, str(data.get("awaiting") or ""), booking.provider, viewer_side),
     }
 
@@ -2171,6 +2176,7 @@ def search_support_peers(q: str = Query("", max_length=80), account: Account = D
             summary.pop("email", None)
             student = db.get(Student, row.id)
             summary["skills"] = [str(skill) for skill in (student.data.get("skills") or [])[:3]] if student else []
+            summary["isDemo"] = bool(row.is_demo)
             peers.append(summary)
         return peers
 
@@ -3143,8 +3149,10 @@ def employer_applications(opportunity_id: str, account: Account = Depends(requir
                 "appliedAt": application.applied_at.isoformat(),
                 "resumeShared": application.cv_share_consent,
                 "resumeAvailable": bool(application.cv_share_consent and student.cv_file_path and Path(student.cv_file_path).is_file()),
+                "isDemo": bool(application.is_demo or student_account.is_demo),
                 "student": {
                     "name": student_account.name,
+                    "isDemo": bool(student_account.is_demo),
                     "degree": profile.get("degree", ""),
                     "major": profile.get("major", ""),
                     "yearOfStudy": profile.get("yearOfStudy", ""),
@@ -3235,6 +3243,7 @@ def admin_opportunity_detail(opportunity_id: str, account: Account = Depends(req
                     "applicationId": application.id,
                     "studentId": student_account.id,
                     "name": student_account.name,
+                    "isDemo": bool(application.is_demo or student_account.is_demo),
                     "status": application.status,
                     "appliedAt": application.applied_at.isoformat(),
                     "resumeShared": application.cv_share_consent,
@@ -3514,6 +3523,7 @@ def _learning_resource_result(item: LearningResource) -> dict[str, Any]:
         "createdBy": item.created_by,
         "createdAt": item.created_at.isoformat(),
         "updatedAt": item.updated_at.isoformat(),
+        "isDemo": bool(item.is_demo),
         **item.data,
     }
 
@@ -4062,7 +4072,7 @@ def student_learning_resources(account: Account = Depends(require_role("student"
         ).all()
         # Dated events drop off the student feed after their last day; staff still see them.
         return [
-            {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), **item.data}
+            {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), "isDemo": bool(item.is_demo), **item.data}
             for item in items
             if not learning_discovery.event_has_ended(item.data)
         ]
@@ -4137,6 +4147,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "scheduledAt": _iso(booking.scheduled_at),
                 "createdAt": _iso(booking.created_at),
                 "interviewType": str((booking.data or {}).get("details", {}).get("interviewType") or ""),
+                "isDemo": bool(booking.is_demo),
             })
 
         student_rows = []
@@ -4164,6 +4175,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "matches": matches,
                 "matchCount": len(matches),
                 "applicationCount": applications_by_student.get(student.id, 0),
+                "isDemo": bool(student.is_demo or (owner is not None and owner.is_demo)),
             })
 
         employer_rows = [
@@ -4173,6 +4185,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "status": item.approval_status,
                 "location": dashboard.location_label((item.employer_profile or {}).get("location")),
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in accounts.values() if item.role == "employer"
         ]
@@ -4187,6 +4200,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "location": dashboard.location_label(item.data.get("location")),
                 "programmes": [str(value) for value in (item.data.get("eligibleMajors") or [])][:8],
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in opportunity_rows
         ]
@@ -4201,6 +4215,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "locations": [str(value) for value in (item.data.get("locations") or [])],
                 "programmes": [str(value) for value in (item.data.get("programmes") or [])],
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in resources
         ]

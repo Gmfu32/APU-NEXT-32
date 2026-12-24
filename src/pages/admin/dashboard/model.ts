@@ -9,14 +9,14 @@ export interface DashboardMatch { opportunityId: string; title: string; company:
 export interface DashboardStudent {
   id: string; name: string; email: string; programme: string; programmeId: string; major: string; yearOfStudy: string;
   homeCountry: string; preferredLocations: string[]; skills: string[]; hasCv: boolean; openToMatches: boolean;
-  createdAt: string | null; matches: DashboardMatch[]; matchCount: number; applicationCount: number;
+  createdAt: string | null; matches: DashboardMatch[]; matchCount: number; applicationCount: number; isDemo?: boolean;
 }
 export interface DashboardEmployer { id: string; name: string; status: 'Pending' | 'Approved' | 'Rejected'; location: string; createdAt: string | null }
 export interface DashboardOpportunity { id: string; title: string; company: string; status: string; source: OpportunitySource; location: string; programmes: string[]; createdAt: string | null }
 export interface DashboardResource { id: string; title: string; category: string; group: ResourceGroup; status: string; locations: string[]; programmes: string[]; createdAt: string | null }
 export interface DashboardBooking {
   id: string; kind: 'cv_review' | 'mock_interview'; provider: 'staff' | 'peer'; status: string; stage: BookingStage;
-  studentId: string; recipientId: string | null; scheduledAt: string | null; createdAt: string | null; interviewType: string;
+  studentId: string; recipientId: string | null; scheduledAt: string | null; createdAt: string | null; interviewType: string; isDemo?: boolean;
 }
 export interface DashboardOverview {
   generatedAt: string;

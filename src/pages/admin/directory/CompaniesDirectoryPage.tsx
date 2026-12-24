@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { DemoTag } from '../../../components/common/DemoTag';
 import { Search } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { apiRequest } from '../../../services/apiClient';
@@ -6,7 +7,7 @@ import { Button, StatePanel } from '../../../components/common/ui';
 import { Opportunity } from '../../../types';
 
 type CompanyRecord = {
-  id: string; companyName: string; email: string; approvalStatus: 'Pending' | 'Approved' | 'Rejected'; createdAt: string;
+  id: string; companyName: string; email: string; isDemo?: boolean; approvalStatus: 'Pending' | 'Approved' | 'Rejected'; createdAt: string;
   profile: { companyName?: string; employerCount?: number; location?: string; website?: string; description?: string };
   listings: Opportunity[];
 };
@@ -67,14 +68,14 @@ export const CompaniesDirectoryPage: React.FC<{ onOpenCompany: (id: string) => v
       {rows.map((company) => <article key={company.id} className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => onOpenCompany(company.id)} className="font-semibold text-slate-900 hover:text-blue-700 hover:underline">{company.companyName}</button><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${tone(company.approvalStatus)}`}>{company.approvalStatus}</span></div>
+            <div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => onOpenCompany(company.id)} className="font-semibold text-slate-900 hover:text-blue-700 hover:underline">{company.companyName}</button><DemoTag show={company.isDemo} /><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${tone(company.approvalStatus)}`}>{company.approvalStatus}</span></div>
             <p className="mt-1 text-sm text-slate-500">{company.email} · {company.profile.location || 'Location not set'}{company.profile.employerCount ? ` · ${company.profile.employerCount} employees` : ''}</p>
           </div>
           <span className="text-sm tabular-nums text-slate-500">{plural(company.listings.length, 'listing')}</span>
         </div>
         {company.listings.length > 0 && <ul className="mt-3 divide-y divide-slate-100 rounded-xl border border-slate-100">
           {company.listings.map((listing) => <li key={listing.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-            <div className="min-w-0"><button type="button" onClick={() => onOpenVacancy(listing.id)} className="text-left text-sm font-medium text-slate-900 hover:text-blue-700 hover:underline">{listing.title}</button><p className="text-xs text-slate-500">{listing.location}</p></div>
+            <div className="min-w-0"><button type="button" onClick={() => onOpenVacancy(listing.id)} className="text-left text-sm font-medium text-slate-900 hover:text-blue-700 hover:underline">{listing.title}</button><DemoTag show={listing.isDemoListing} /><p className="text-xs text-slate-500">{listing.location}</p></div>
             <div className="flex items-center gap-2">
               <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${tone(listing.approvalStatus)}`}>{listing.approvalStatus || 'Pending Review'}</span>
               {listing.approvalStatus === 'Pending Review' && <><button type="button" onClick={() => void decideListing(listing.id, 'reject')} className="rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-700">Reject</button><button type="button" onClick={() => void decideListing(listing.id, 'approve')} className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white">Approve</button></>}

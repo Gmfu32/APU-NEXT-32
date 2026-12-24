@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { DemoTag } from '../../components/common/DemoTag';
 import { CalendarDays, CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, ListOrdered, MapPin, Trash2, Users, Video } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Button, Card, StatePanel, TextField } from '../../components/common/ui';
@@ -113,7 +114,7 @@ const SessionList: React.FC<{ bookings: SupportBooking[]; slots: SupportSlot[]; 
                 <span className="flex min-w-0 items-center gap-2.5">
                   <Avatar person={booking.requester} size="sm" />
                   <span className="min-w-0">
-                    <span className="block truncate font-semibold text-slate-900">{booking.requester.name}</span>
+                    <span className="block truncate font-semibold text-slate-900">{booking.requester.name}<DemoTag show={booking.isDemo} /></span>
                     <span className="block truncate text-xs text-slate-500">{booking.requester.programme || booking.requester.email}</span>
                   </span>
                 </span>

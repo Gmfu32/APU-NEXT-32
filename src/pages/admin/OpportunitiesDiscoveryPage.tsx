@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DemoTag } from '../../components/common/DemoTag';
 import { Archive, Check, CircleCheck, ExternalLink, LoaderCircle, RefreshCw, Search, XCircle } from 'lucide-react';
 import { DiscoveryPanel, DiscoverySelect, DiscoveryTab } from '../../components/admin/DiscoveryPanel';
 import { DiscoveryResultCard } from '../../components/admin/DiscoveryResultCard';
@@ -715,7 +716,7 @@ export const OpportunitiesDiscoveryPage: React.FC = () => {
           {careerjetVisibleManaged.map((row) => <article key={row.opportunity.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-bold text-slate-900">{row.opportunity.title}</h3><span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${row.status === 'Approved' ? 'bg-emerald-50 text-emerald-700' : row.status === 'Pending Review' ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{row.status === 'Approved' ? 'Published' : row.status}</span></div>
+                <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-bold text-slate-900">{row.opportunity.title}<DemoTag show={row.opportunity.isDemoListing} /></h3><span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${row.status === 'Approved' ? 'bg-emerald-50 text-emerald-700' : row.status === 'Pending Review' ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{row.status === 'Approved' ? 'Published' : row.status}</span></div>
                 <p className="mt-1 text-sm font-semibold text-slate-700">{row.opportunity.company || 'Company not provided'} · {row.opportunity.location || 'Location not provided'}</p>
                 <p className="mt-1 text-xs text-slate-500">CareerJet · Imported {formatDate(row.importedAt)}{row.lastCheckedAt ? ` · Last checked ${formatDate(row.lastCheckedAt)}` : ''}</p>
                 {row.opportunity.availabilityStatus && <p className="mt-1 text-xs text-amber-800">{row.opportunity.availabilityStatus}{row.opportunity.availabilityCheckMessage ? ` — ${row.opportunity.availabilityCheckMessage}` : ''}</p>}
@@ -850,7 +851,7 @@ export const OpportunitiesDiscoveryPage: React.FC = () => {
         {webLoadingManaged ? <div className="flex justify-center p-8"><LoaderCircle className="animate-spin text-blue-600" /></div> : webVisibleManaged.length ? <div className="space-y-3">
           {webVisibleManaged.map((item) => <article key={item.opportunity.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-bold text-slate-900">{item.opportunity.title}</h3><span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${item.status === 'Approved' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{item.status === 'Approved' ? 'Published' : item.status}</span></div>
+              <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-bold text-slate-900">{item.opportunity.title}<DemoTag show={item.opportunity.isDemoListing} /></h3><span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${item.status === 'Approved' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{item.status === 'Approved' ? 'Published' : item.status}</span></div>
                 <p className="mt-1 text-sm font-semibold text-slate-700">{item.opportunity.company || 'Company not identified'} · {item.opportunity.location || 'Location not identified'}</p>
                 <p className="mt-1 text-xs text-slate-500">{item.opportunity.webSearchProvider === 'exa' ? 'Exa' : 'Web Search'} · {item.opportunity.webSearchSourceDomain || 'Unknown domain'}</p>
               </div>

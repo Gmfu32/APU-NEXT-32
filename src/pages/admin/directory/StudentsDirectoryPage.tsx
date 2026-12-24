@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { DemoTag } from '../../../components/common/DemoTag';
 import { Search } from 'lucide-react';
 import { apiRequest } from '../../../services/apiClient';
 import { Button, StatePanel } from '../../../components/common/ui';
@@ -71,7 +72,7 @@ export const StudentsDirectoryPage: React.FC<{ onOpenStudent: (id: string) => vo
             {rows.map((student) => {
               const counts = bookingCounts.get(student.id) || { cv: 0, mock: 0 };
               return <tr key={student.id} onClick={() => setOpenStudentId(student.id)} className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50">
-                <td className="px-5 py-3"><button type="button" onClick={(event) => { event.stopPropagation(); setOpenStudentId(student.id); }} className="text-left"><span className="block font-medium text-slate-900">{student.name}</span><span className="block text-xs text-slate-500">{student.email}</span></button></td>
+                <td className="px-5 py-3"><button type="button" onClick={(event) => { event.stopPropagation(); setOpenStudentId(student.id); }} className="text-left"><span className="block font-medium text-slate-900">{student.name}<DemoTag show={student.isDemo} /></span><span className="block text-xs text-slate-500">{student.email}</span></button></td>
                 <td className="px-3 py-3 text-slate-700">{shortProgramme(student.programme)}</td>
                 <td className="px-3 py-3 text-slate-700">{student.homeCountry || <span className="text-slate-400">Not set</span>}</td>
                 <td className="px-3 py-3 text-right tabular-nums text-slate-900">{student.matchCount}</td>
