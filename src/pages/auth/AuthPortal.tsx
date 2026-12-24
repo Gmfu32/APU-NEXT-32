@@ -76,14 +76,14 @@ export const AuthPortal: React.FC = () => {
           <header className="flex items-center justify-between gap-5 py-5 sm:py-6">
             <a href="#home" className="flex min-w-0 items-center gap-3" aria-label="APU NEXT home">
               <img
-                src="/assets/brand/apu-university-logo-white.png"
-                alt="Asia Pacific University of Technology & Innovation"
-                width={482}
-                height={442}
-                className="h-16 w-auto shrink-0 object-contain sm:h-20"
+                src="/assets/brand/apu-globe.png"
+                alt=""
+                width={374}
+                height={308}
+                className="h-11 w-auto shrink-0 object-contain sm:h-14"
               />
               <span className="min-w-0">
-                <span className="block text-lg font-extrabold leading-tight tracking-wide text-amber-500">APU NEXT</span>
+                <span className="block text-lg font-extrabold leading-tight tracking-wide text-amber-500 sm:text-xl">APU NEXT</span>
                 <span className="mt-0.5 block text-[10px] font-medium tracking-wide text-blue-100 sm:text-xs">
                   Student Career Platform
                 </span>
