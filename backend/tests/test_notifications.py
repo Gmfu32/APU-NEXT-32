@@ -84,5 +84,19 @@ class EventPayloadTests(unittest.TestCase):
         self.assertEqual((data["session_date"], data["session_time"]), ("Mon, 4 Jan 2027", "2:00 PM"))
 
 
+class AppOriginTests(unittest.TestCase):
+    def test_links_follow_the_frontend_port(self) -> None:
+        token = main.REQUEST_APP_ORIGIN.set(main.trusted_app_origin("http://localhost:3001"))
+        try:
+            self.assertEqual(main.app_base_url(), "http://localhost:3001")
+        finally:
+            main.REQUEST_APP_ORIGIN.reset(token)
+
+    def test_untrusted_origin_is_ignored(self) -> None:
+        with patch.dict(os.environ, {"APP_BASE_URL": "http://localhost:3000", "CORS_ORIGINS": "http://localhost:3000"}):
+            self.assertEqual(main.trusted_app_origin("https://evil.example"), "")
+            self.assertEqual(main.app_base_url(), "http://localhost:3000")
+
+
 if __name__ == "__main__":
     unittest.main()

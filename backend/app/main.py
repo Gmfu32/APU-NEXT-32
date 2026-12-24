@@ -1,5 +1,6 @@
 """APU NEXT API: account access, student profiles, opportunity matching and requests."""
 import base64
+import contextvars
 import hashlib
 import hmac
 import html
@@ -482,6 +483,27 @@ app.add_middleware(
 )
 bearer = HTTPBearer(auto_error=False)
 
+# The frontend address that made the current request, so email links follow whatever port the
+# app runs on (3000, 3001, ...). Only origins the CORS settings already allow are trusted.
+REQUEST_APP_ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar("request_app_origin", default="")
+
+
+def trusted_app_origin(origin: str) -> str:
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return ""
+    allowed = [item.strip().rstrip("/") for item in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",") if item.strip()]
+    pattern = os.getenv("CORS_ORIGIN_REGEX", r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+    if origin in allowed or (pattern and re.fullmatch(pattern, origin)):
+        return origin
+    return ""
+
+
+@app.middleware("http")
+async def remember_app_origin(request: Request, call_next: Any) -> Any:
+    REQUEST_APP_ORIGIN.set(trusted_app_origin(request.headers.get("origin", "")))
+    return await call_next(request)
+
 KNOWLEDGE_PATH = BACKEND_DIR / "knowledge" / "apu_internship_documents.txt"
 
 
@@ -635,7 +657,8 @@ def run_later(background_tasks: BackgroundTasks | None, func: Any, *args: Any) -
 
 
 def app_base_url() -> str:
-    return os.getenv("APP_BASE_URL", "http://localhost:3000").rstrip("/")
+    """The frontend that made this request, otherwise APP_BASE_URL, otherwise localhost:3000."""
+    return REQUEST_APP_ORIGIN.get() or os.getenv("APP_BASE_URL", "").strip().rstrip("/") or "http://localhost:3000"
 
 
 def employer_company_name(employer: Account) -> str:
