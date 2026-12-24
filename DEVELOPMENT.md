@@ -58,6 +58,8 @@ The Career Centre home page (**Dashboard**) shows live counts from `GET /api/v1/
 
 `python scripts/seed_dashboard_demo.py` (from `backend`, after the API has started once) adds made-up students from several countries, companies, listings from each source, learning resources and bookings so the dashboard has something to show. `--remove` deletes them again; their ids start with `demo-dash-`.
 
+Sample records from both seed scripts are flagged with an `is_demo` column (migration `0015_demo_record_flag`; on SQLite the API also adds it on startup), so real students, companies and bookings are never mixed up with them. Real records keep `is_demo = false`. While any sample records exist, the Career Centre dashboard shows one small "Sample data" note at the bottom of the page.
+
 ## Career Guide requests
 
 The older Career Guide request API (`/career-guidance/requests`) and its stored records remain in the backend but are not used by the Career Support pages. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.

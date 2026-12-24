@@ -5,8 +5,9 @@ Run from the backend folder:
     python scripts/seed_dashboard_demo.py           # demo students, companies, listings, resources and bookings
     python scripts/seed_dashboard_demo.py --remove  # take every dashboard demo record out again
 
-Every record uses an id that starts with "demo-dash-", so --remove never touches
-real data. Names are invented. Demo students get a random password nobody knows.
+Every record uses an id that starts with "demo-dash-" and is flagged is_demo, so
+--remove never touches real data and the app can tell sample records from real
+ones. Names are invented. Demo students get a random password nobody knows.
 """
 import argparse
 import hashlib
@@ -18,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import or_, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.main import (  # noqa: E402
@@ -90,6 +91,9 @@ def remove(db: Session) -> None:
     for model in (Match, StudentApplication, CareerSupportBooking, LearningResource, OpportunityRecord, Student, Account):
         for row in db.scalars(select(model).where(model.id.like(f"{PREFIX}%"))).all():
             db.delete(row)
+    # Matches the app worked out between a real student and a demo listing go too.
+    for row in db.scalars(select(Match).where(or_(Match.opportunity_id.like(f"{PREFIX}%"), Match.student_id.like(f"{PREFIX}%")))).all():
+        db.delete(row)
     db.commit()
     print("Removed the dashboard demo records.")
 
@@ -105,8 +109,8 @@ def seed(db: Session) -> None:
         programme = PROGRAMMES[index % len(PROGRAMMES)]
         salt, hashed = password()
         created = stamp(rng.uniform(2, 170))
-        db.add(Account(id=sid, name=name, email=f"student{index}@apu-next.demo", role="student", password_salt=salt, password_hash=hashed, created_at=created))
-        db.add(Student(id=sid, data={
+        db.add(Account(is_demo=True, id=sid, name=name, email=f"student{index}@apu-next.demo", role="student", password_salt=salt, password_hash=hashed, created_at=created))
+        db.add(Student(is_demo=True, id=sid, data={
             "name": name, "studentId": sid, "email": f"student{index}@apu-next.demo", "degree": programme["name"], "programmeId": programme["id"],
             "major": "", "yearOfStudy": rng.choice(["Year 2", "Year 3", "Final year"]), "homeCountry": country,
             "preferredLocations": [rng.choice(["Kuala Lumpur", "Petaling Jaya", "Cyberjaya", "Remote"])],
@@ -116,7 +120,7 @@ def seed(db: Session) -> None:
 
     for index, (company, city, status) in enumerate(COMPANIES, start=1):
         salt, hashed = password()
-        db.add(Account(id=f"{PREFIX}employer-{index}", name=company, email=f"employer{index}@apu-next.demo", role="employer", password_salt=salt, password_hash=hashed,
+        db.add(Account(is_demo=True, id=f"{PREFIX}employer-{index}", name=company, email=f"employer{index}@apu-next.demo", role="employer", password_salt=salt, password_hash=hashed,
                        employer_profile={"companyName": company, "location": city, "description": "Demo company for the dashboard."}, approval_status=status, created_at=stamp(rng.uniform(5, 150))))
 
     opportunity_ids = []
@@ -125,7 +129,7 @@ def seed(db: Session) -> None:
         label = {"Employer": "Employer listing · demo", "Exa": "Exa import", "CareerJet": "Careerjet import", "Career Centre": "Career Centre listing"}[source]
         status = "Pending Review" if index in (5, 10, 15) else "Approved"
         programme = PROGRAMMES[index % len(PROGRAMMES)]["name"]
-        db.add(OpportunityRecord(id=oid, status=status, created_at=stamp(rng.uniform(1, 120)), data={
+        db.add(OpportunityRecord(is_demo=True, id=oid, status=status, created_at=stamp(rng.uniform(1, 120)), data={
             "id": oid, "title": title, "company": company, "location": location, "roleType": "Internship", "workMode": "Hybrid",
             "approvalStatus": status, "sourceLabel": label, "sourceType": {"CareerJet": "careerjet", "Exa": "web_search"}.get(source, ""),
             "postedByEmployer": source == "Employer", "eligibleMajors": [programme], "skills": rng.sample(SKILLS, 3), "isDemoListing": True,
@@ -136,14 +140,14 @@ def seed(db: Session) -> None:
 
     for sid in student_ids:
         for oid in rng.sample(opportunity_ids, rng.choice([0, 1, 1, 2, 3])):
-            db.add(Match(id=f"{PREFIX}match-{sid}-{oid}", student_id=sid, opportunity_id=oid, score=rng.randint(80, 97), components={}, reasons=[],
+            db.add(Match(is_demo=True, id=f"{PREFIX}match-{sid}-{oid}", student_id=sid, opportunity_id=oid, score=rng.randint(80, 97), components={}, reasons=[],
                          response=rng.choice([None, None, "Interested", "Not interested"])))
         if rng.random() < 0.4:
             oid = rng.choice(opportunity_ids)
-            db.add(StudentApplication(id=f"{PREFIX}app-{sid}", student_id=sid, opportunity_id=oid, status="Submitted", applied_at=stamp(rng.uniform(1, 40))))
+            db.add(StudentApplication(is_demo=True, id=f"{PREFIX}app-{sid}", student_id=sid, opportunity_id=oid, status="Submitted", applied_at=stamp(rng.uniform(1, 40))))
 
     for index, (title, category) in enumerate(RESOURCES, start=1):
-        db.add(LearningResource(id=f"{PREFIX}res-{index}", status="Draft" if index in (3, 9) else "Published", created_by="demo", created_at=stamp(rng.uniform(1, 100)), data={
+        db.add(LearningResource(is_demo=True, id=f"{PREFIX}res-{index}", status="Draft" if index in (3, 9) else "Published", created_by="demo", created_at=stamp(rng.uniform(1, 100)), data={
             "title": title, "category": category, "focus": "cv" if category == "guides" else ("skills" if category == "skills" else ""),
             "locations": rng.sample(RESOURCE_CITIES, rng.choice([1, 2])), "programmes": [PROGRAMMES[index % len(PROGRAMMES)]["name"]],
             "sourceName": "APU Career Centre", "description": "Demo resource for the dashboard.",
@@ -156,7 +160,7 @@ def seed(db: Session) -> None:
         status = rng.choice(statuses)
         created = stamp(rng.uniform(1, 90))
         db.add(CareerSupportBooking(
-            id=f"{PREFIX}booking-{index}", kind=kind, provider="peer" if kind == "mock_interview" and index % 5 == 0 else "staff",
+            is_demo=True, id=f"{PREFIX}booking-{index}", kind=kind, provider="peer" if kind == "mock_interview" and index % 5 == 0 else "staff",
             requester_id=sid, scheduled_at=None if status == "queued" else created + timedelta(days=rng.randint(1, 10)), status=status,
             data={"details": {"interviewType": rng.choice(["Behavioural", "Technical", "Situational", "Case"]) if kind == "mock_interview" else "", "purpose": "practice"}},
             history=[], created_at=created, updated_at=created,

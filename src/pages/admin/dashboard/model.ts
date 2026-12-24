@@ -26,6 +26,8 @@ export interface DashboardOverview {
   opportunities: DashboardOpportunity[];
   resources: DashboardResource[];
   bookings: DashboardBooking[];
+  /** True while records added by the demo seed scripts are in the database. */
+  hasSampleData?: boolean;
 }
 
 export const SOURCES: OpportunitySource[] = ['CareerJet', 'Exa', 'Employer', 'Career Centre'];

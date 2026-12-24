@@ -315,6 +315,8 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
       {directory.length > visibleRows && <div className="border-t border-slate-100 px-5 py-3"><button type="button" onClick={() => setVisibleRows((count) => count + 20)} className="text-sm font-medium text-blue-700 hover:text-blue-900">Show {Math.min(20, directory.length - visibleRows)} more</button></div>}
     </section>
 
+    {data.hasSampleData && <p className="pt-2 text-center text-xs text-slate-400">Sample data</p>}
+
     {openStudent && <StudentPanel student={openStudent} bookings={data.bookings} onClose={() => setOpenStudentId(null)} onOpenFull={() => { setOpenStudentId(null); onOpenStudent(openStudent.id); }} />}
   </div>;
 };

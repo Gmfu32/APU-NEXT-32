@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, create_engine, func, select
+from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, create_engine, false, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
@@ -102,6 +102,7 @@ class Account(Base):
     employer_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     approval_status: Mapped[str] = mapped_column(String(20), default="Approved")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class Student(Base):
@@ -111,6 +112,7 @@ class Student(Base):
     cv_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     cv_file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class OpportunityRecord(Base):
@@ -119,6 +121,7 @@ class OpportunityRecord(Base):
     status: Mapped[str] = mapped_column(String(30), default="Approved")
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class Match(Base):
@@ -131,6 +134,7 @@ class Match(Base):
     reasons: Mapped[list[str]] = mapped_column(JSON)
     response: Mapped[str | None] = mapped_column(String(30), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class StudentApplication(Base):
@@ -142,6 +146,7 @@ class StudentApplication(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     cv_share_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class ApprovalEvent(Base):
@@ -204,6 +209,7 @@ class CareerSupportSlot(Base):
     capacity: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(20), default="open", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class CareerSupportBooking(Base):
@@ -221,6 +227,7 @@ class CareerSupportBooking(Base):
     history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class LearningResource(Base):
@@ -231,6 +238,7 @@ class LearningResource(Base):
     created_by: Mapped[str] = mapped_column(String(80), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class LearningResourceDiscoveryRun(Base):
@@ -748,6 +756,9 @@ def recompute(db: Session, student_id: str) -> None:
             row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["Opportunity is no longer published"]
 
 
+DEMO_FLAG_TABLES = ("accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources")
+
+
 @app.on_event("startup")
 def initialize_database() -> None:
     refresh_careerjet_ip_status()
@@ -770,6 +781,15 @@ def initialize_database() -> None:
                 connection.exec_driver_sql("ALTER TABLE internship_report_files ADD COLUMN status VARCHAR(30) DEFAULT 'Draft'")
             if "reviewer_comment" not in report_file_columns:
                 connection.exec_driver_sql("ALTER TABLE internship_report_files ADD COLUMN reviewer_comment TEXT DEFAULT ''")
+    with engine.begin() as connection:
+        # Sample (demo) records are kept apart from real ones with an is_demo flag.
+        # Only the seed scripts set it; real ids are random UUIDs and never start with "demo-".
+        if DATABASE_URL.startswith("sqlite"):
+            for table in DEMO_FLAG_TABLES:
+                table_columns = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()}
+                if "is_demo" not in table_columns:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0")
+                    connection.exec_driver_sql(f"UPDATE {table} SET is_demo = 1 WHERE id LIKE 'demo-%'")
     with Session(engine) as db:
         for student in db.scalars(select(Student)).all():
             if student.data.get("programmeId"):
@@ -4139,4 +4159,5 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
             "opportunities": opportunity_rows_out,
             "resources": resource_rows,
             "bookings": booking_rows,
+            "hasSampleData": any(item.is_demo for rows in (accounts.values(), students, opportunity_rows, bookings, resources) for item in rows),
         }
