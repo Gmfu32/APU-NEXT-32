@@ -3413,8 +3413,10 @@ LEARNING_PROGRAMMES = (
     "Artificial Intelligence",
     "Information Technology",
     "Data Science/Analytics",
+    "Cyber Security",
+    "Accounting & Finance (FinTech)",
 )
-LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai")
+LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai", "Doha", "Jakarta")
 LEARNING_CATEGORIES = ("videos", "news", "events", "guides", "skills")
 LEARNING_EVENT_TYPES = ("apu_in_person", "city_in_person", "online_live", "online_self_paced")
 LEARNING_APU_VENUE_TYPES = ("auditorium", "classroom", "computer_lab", "other")
@@ -3669,6 +3671,14 @@ def discover_news_learning_resources(
         "Dubai": ("United Arab Emirates", (
             "digitaldubai.ae", "ai.gov.ae", "wam.ae", "dubaifuture.ae", "u.ae", "mohre.gov.ae",
             "thenationalnews.com", "gulfnews.com", "arabianbusiness.com", "magnitt.com",
+        )),
+        "Doha": ("Qatar", (
+            "mcit.gov.qa", "qstp.org.qa", "qna.org.qa", "qf.org.qa",
+            "thepeninsulaqatar.com", "gulf-times.com", "dohanews.co", "magnitt.com",
+        )),
+        "Jakarta": ("Indonesia", (
+            "komdigi.go.id", "antaranews.com", "thejakartapost.com", "dailysocial.id",
+            "techinasia.com", "e27.co",
         )),
     }
     country, country_domains = location_config[payload.location]

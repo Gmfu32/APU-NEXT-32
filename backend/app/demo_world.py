@@ -50,13 +50,16 @@ SE, AI, CLOUD, DA, CYBER, FIN = (
     "data-analytics", "computer-science-cyber-security", "accounting-finance-fintech",
 )
 PROGRAMME_IDS = (SE, AI, CLOUD, DA, CYBER, FIN)
-# The Learning Resources page tags resources with these four names.
-LEARNING_PROGRAMME = {SE: "Software Engineering", AI: "Artificial Intelligence", CLOUD: "Information Technology", DA: "Data Science/Analytics", CYBER: "Information Technology", FIN: "Data Science/Analytics"}
+# The Learning Resources page tags resources with these programme names.
+LEARNING_PROGRAMME = {SE: "Software Engineering", AI: "Artificial Intelligence", CLOUD: "Information Technology", DA: "Data Science/Analytics", CYBER: "Cyber Security", FIN: "Accounting & Finance (FinTech)"}
 
 CITIES = {
     "Kuala Lumpur": "Malaysia", "Riyadh": "Saudi Arabia", "Singapore": "Singapore",
     "Dubai": "United Arab Emirates", "Doha": "Qatar", "Jakarta": "Indonesia",
 }
+
+
+CITY_ZONES = {"Kuala Lumpur": "Asia/Kuala_Lumpur", "Riyadh": "Asia/Riyadh", "Singapore": "Asia/Singapore", "Dubai": "Asia/Dubai", "Doha": "Asia/Qatar", "Jakarta": "Asia/Jakarta"}
 
 
 def place(city: str) -> str:
@@ -259,20 +262,26 @@ FILE_NAMES = {
 RESOURCES: list[tuple[str, str, list[str], list[str], str, dict[str, Any]]] = [
     ("Explaining a data project in an interview, in five minutes", "videos", [DA, AI], ["Kuala Lumpur", "Singapore"], "Published", {"sourceName": "APU Career Centre", "skills": ["Communication", "Data Analysis"]}),
     ("What a recruiter looks at in your GitHub profile", "videos", [SE], ["Kuala Lumpur", "Dubai"], "Published", {"sourceName": "APU Career Centre", "skills": ["Git"]}),
-    ("Cloud support roles: a day in the life", "videos", [CLOUD], ["Dubai"], "Draft", {"sourceName": "APU Career Centre"}),
+    ("Cloud support roles: a day in the life", "videos", [CLOUD], ["Dubai", "Doha"], "Draft", {"sourceName": "APU Career Centre"}),
+    ("How a SOC analyst spends the first hour of a shift", "videos", [CYBER], ["Kuala Lumpur", "Jakarta", "Doha"], "Published", {"sourceName": "APU Career Centre", "skills": ["SIEM", "Network Security"]}),
     ("Saudi Vision 2030 and the demand for fintech graduates", "news", [FIN, DA], ["Riyadh"], "Published", {"sourceName": "APU Career Centre newsletter", "skills": ["FinTech"]}),
     ("Singapore tightens internship pass rules for 2027", "news", [SE, AI, DA], ["Singapore"], "Published", {"sourceName": "APU Career Centre newsletter"}),
+    ("Indonesia's e-wallets are hiring analysts again", "news", [FIN, DA], ["Jakarta"], "Published", {"sourceName": "APU Career Centre newsletter", "skills": ["SQL", "FinTech"]}),
+    ("Qatar's digital agenda and student training places", "news", [CLOUD, CYBER, SE], ["Doha"], "Published", {"sourceName": "APU Career Centre newsletter"}),
     ("Dubai's cloud region expansion and what it means for interns", "news", [CLOUD], ["Dubai"], "Pending Review", {"sourceName": "APU Career Centre newsletter"}),
     ("APU Industry Talk: breaking into data analytics", "events", [DA, AI], ["Kuala Lumpur"], "Published", {"eventType": "apu_in_person", "eventCity": "Kuala Lumpur", "venueType": "auditorium", "room": "Auditorium 3, Level 3", "days": 9, "startTime": "14:00", "endTime": "16:00", "organizer": "APU Career Centre"}),
     ("Cloud study jam: AWS foundations", "events", [CLOUD], ["Kuala Lumpur"], "Published", {"eventType": "apu_in_person", "eventCity": "Kuala Lumpur", "venueType": "computer_lab", "room": "Tech Lab 4-02", "days": 16, "startTime": "10:00", "endTime": "13:00", "organizer": "APU Cloud Club"}),
     ("Riyadh fintech meetup for students", "events", [FIN, SE], ["Riyadh"], "Published", {"eventType": "city_in_person", "eventCity": "Riyadh", "venueName": "King Fahd Road innovation hub", "address": "King Fahd Road, Riyadh", "days": 21, "startTime": "18:00", "endTime": "20:30", "organizer": "Riyadh Fintech Community"}),
-    ("Live online: preparing for technical interviews", "events", [SE, AI], ["Kuala Lumpur", "Singapore", "Dubai", "Riyadh"], "Published", {"eventType": "online_live", "onlineUrl": "https://example.com/apu-next-demo/technical-interviews", "days": 5, "startTime": "20:00", "endTime": "21:00", "organizer": "APU Career Centre"}),
-    ("Self-paced: SQL for analysts", "events", [DA], ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai"], "Published", {"eventType": "online_self_paced", "onlineUrl": "https://example.com/apu-next-demo/sql-course", "evergreen": True, "organizer": "APU Career Centre"}),
-    ("One-page CV template for computing internships", "guides", [SE, AI, CLOUD, DA], ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai"], "Published", {"focus": "cv", "evergreen": True, "sourceName": "APU Career Centre"}),
-    ("STAR method worksheet with three worked answers", "guides", [SE, AI, CLOUD, DA], ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai"], "Published", {"focus": "interview", "evergreen": True, "sourceName": "APU Career Centre"}),
-    ("Writing a cover letter for Gulf employers", "guides", [FIN, SE], ["Riyadh", "Dubai"], "Hidden", {"focus": "cv", "sourceName": "APU Career Centre"}),
+    ("Jakarta fintech careers evening", "events", [FIN, DA], ["Jakarta"], "Published", {"eventType": "city_in_person", "eventCity": "Jakarta", "venueName": "Coworking space in SCBD", "address": "Sudirman Central Business District, Jakarta", "days": 12, "startTime": "18:30", "endTime": "20:30", "organizer": "Jakarta Fintech Students Network"}),
+    ("Doha capture-the-flag night for students", "events", [CYBER], ["Doha"], "Published", {"eventType": "city_in_person", "eventCity": "Doha", "venueName": "Education City student hub", "address": "Education City, Al Rayyan, Doha", "days": 19, "startTime": "17:00", "endTime": "21:00", "organizer": "Doha Security Meetup"}),
+    ("Live online: preparing for technical interviews", "events", [SE, AI, CYBER], ["Kuala Lumpur", "Singapore", "Dubai", "Riyadh", "Doha", "Jakarta"], "Published", {"eventType": "online_live", "onlineUrl": "https://example.com/apu-next-demo/technical-interviews", "days": 5, "startTime": "20:00", "endTime": "21:00", "organizer": "APU Career Centre"}),
+    ("Self-paced: SQL for analysts", "events", [DA, FIN], ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai", "Doha", "Jakarta"], "Published", {"eventType": "online_self_paced", "onlineUrl": "https://example.com/apu-next-demo/sql-course", "evergreen": True, "organizer": "APU Career Centre"}),
+    ("One-page CV template for computing internships", "guides", [SE, AI, CLOUD, DA, CYBER], ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai", "Doha", "Jakarta"], "Published", {"focus": "cv", "evergreen": True, "sourceName": "APU Career Centre"}),
+    ("STAR method worksheet with three worked answers", "guides", list(PROGRAMME_IDS), ["Kuala Lumpur", "Singapore", "Riyadh", "Dubai", "Doha", "Jakarta"], "Published", {"focus": "interview", "evergreen": True, "sourceName": "APU Career Centre"}),
+    ("Writing a cover letter for Gulf employers", "guides", [FIN, SE], ["Riyadh", "Dubai", "Doha"], "Hidden", {"focus": "cv", "sourceName": "APU Career Centre"}),
     ("Skills employers in Kuala Lumpur ask for in 2027", "skills", [SE, DA, CLOUD], ["Kuala Lumpur"], "Published", {"sourceName": "APU Career Centre", "skills": ["SQL", "Python", "Cloud Computing"]}),
-    ("Linux command line basics for security interns", "skills", [CYBER, CLOUD], ["Kuala Lumpur", "Dubai"], "Published", {"sourceName": "APU Career Centre", "skills": ["Linux", "Bash"]}),
+    ("Linux command line basics for security interns", "skills", [CYBER, CLOUD], ["Kuala Lumpur", "Dubai", "Jakarta"], "Published", {"sourceName": "APU Career Centre", "skills": ["Linux", "Bash"]}),
+    ("Excel and SQL skills audit firms test for", "skills", [FIN], ["Kuala Lumpur", "Riyadh", "Doha"], "Published", {"sourceName": "APU Career Centre", "skills": ["Excel", "SQL", "Auditing"]}),
 ]
 
 RESOURCE_TEXT = {
@@ -835,7 +844,7 @@ def seed(db: Session, models: Any, password: str, upload_dir: Path, recompute: A
             "programmes": list(dict.fromkeys(LEARNING_PROGRAMME[pid] for pid in programmes)), "locations": cities, "skills": extra.get("skills", []),
             "eventType": extra.get("eventType", ""), "eventCity": extra.get("eventCity", ""), "venueType": extra.get("venueType", ""),
             "eventDate": (today + timedelta(days=extra["days"])).isoformat() if "days" in extra else "", "eventEndDate": "",
-            "startTime": extra.get("startTime", ""), "endTime": extra.get("endTime", ""), "timezone": "Asia/Kuala_Lumpur" if extra.get("eventCity", "Kuala Lumpur") == "Kuala Lumpur" else "Asia/Riyadh",
+            "startTime": extra.get("startTime", ""), "endTime": extra.get("endTime", ""), "timezone": CITY_ZONES.get(extra.get("eventCity") or "Kuala Lumpur", "Asia/Kuala_Lumpur"),
             "venueName": extra.get("venueName", ""), "building": "", "room": extra.get("room", ""), "address": extra.get("address", ""),
             "onlineUrl": extra.get("onlineUrl", ""), "organizer": extra.get("organizer", ""), "registrationUrl": "", "evergreen": bool(extra.get("evergreen")),
             "focus": extra.get("focus", "skills" if category == "skills" else ""),

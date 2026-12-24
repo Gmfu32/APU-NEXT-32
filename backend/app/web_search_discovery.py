@@ -27,8 +27,12 @@ PROGRAMS = (
     "Information Technology",
     "Artificial Intelligence",
     "Data Science/Analytics",
+    "Cyber Security",
+    "Accounting & Finance (FinTech)",
 )
-LOCATIONS = ("Singapore", "Kuala Lumpur", "Riyadh", "Dubai")
+LOCATIONS = ("Singapore", "Kuala Lumpur", "Riyadh", "Dubai", "Doha", "Jakarta")
+# Gulf cities, where internships are often advertised as co-op or summer training.
+GULF_CITIES = frozenset({"Riyadh", "Dubai", "Doha"})
 
 
 def _positive_config_int(name: str, default: int) -> int:
@@ -58,6 +62,8 @@ PREFERRED_DOMAINS_BY_CITY = {
     "Singapore": ("sg.linkedin.com", "linkedin.com", "sg.jobstreet.com", "sg.indeed.com", "glints.com", "hiredly.com"),
     "Riyadh": ("sa.linkedin.com", "linkedin.com", "sa.indeed.com", "bayt.com", "gulftalent.com", "naukrigulf.com"),
     "Dubai": ("ae.linkedin.com", "linkedin.com", "ae.indeed.com", "bayt.com", "gulftalent.com", "naukrigulf.com"),
+    "Doha": ("qa.linkedin.com", "linkedin.com", "qa.indeed.com", "bayt.com", "gulftalent.com", "naukrigulf.com"),
+    "Jakarta": ("id.linkedin.com", "linkedin.com", "id.jobstreet.com", "id.indeed.com", "glints.com", "kalibrr.com"),
 }
 EXCLUDED_DOMAINS = frozenset({
     "facebook.com", "fb.com", "instagram.com", "tiktok.com", "reddit.com", "x.com", "twitter.com",
@@ -88,6 +94,15 @@ PROGRAM_TITLE_KEYWORDS = {
         "data science", "data scientist", "data analyst", "data analytics", "data engineer",
         "data intern", "analytics", "business intelligence",
     ),
+    "Cyber Security": (
+        "cyber security", "cybersecurity", "information security", "security analyst", "security operations",
+        "soc analyst", "penetration testing", "penetration tester", "network security", "security engineer",
+        "threat intelligence",
+    ),
+    "Accounting & Finance (FinTech)": (
+        "fintech", "accounting", "accountant", "finance intern", "financial analyst", "financial analysis",
+        "audit", "auditing", "financial reporting", "treasury", "payments",
+    ),
 }
 
 PROGRAM_SEARCH_TERMS = {
@@ -107,6 +122,14 @@ PROGRAM_SEARCH_TERMS = {
         "data scientist internship", "data analytics internship", "data analyst internship",
         "business intelligence data engineer co-op",
     ),
+    "Cyber Security": (
+        "cyber security internship", "information security analyst internship",
+        "SOC security operations internship", "penetration testing network security co-op",
+    ),
+    "Accounting & Finance (FinTech)": (
+        "fintech internship", "accounting finance internship",
+        "financial analyst audit internship", "financial reporting payments co-op",
+    ),
 }
 MIDDLE_EAST_TRAINING_TERMS = ("co-op", "cooperative training", "summer training", "trainee for students")
 
@@ -115,6 +138,8 @@ COUNTRY_BY_CITY = {
     "Kuala Lumpur": "malaysia",
     "Riyadh": "saudi arabia",
     "Dubai": "united arab emirates",
+    "Doha": "qatar",
+    "Jakarta": "indonesia",
 }
 
 SOCIAL_URL_PATTERNS = (
@@ -133,6 +158,8 @@ LOCATION_ALIASES = {
     "Kuala Lumpur": ("kuala lumpur", "mid valley", "klang valley", "greater kuala lumpur"),
     "Riyadh": ("riyadh",),
     "Dubai": ("dubai",),
+    "Doha": ("doha", "lusail"),
+    "Jakarta": ("jakarta", "dki jakarta", "south jakarta", "jakarta selatan"),
 }
 
 
@@ -362,7 +389,7 @@ def _url_filter_kind(url: str) -> tuple[str | None, str]:
 def build_search_queries(program: str, location: str) -> list[str]:
     terms = PROGRAM_SEARCH_TERMS[program]
     queries = [
-        f"{term} {MIDDLE_EAST_TRAINING_TERMS[index]} {location}" if location in {"Riyadh", "Dubai"}
+        f"{term} {MIDDLE_EAST_TRAINING_TERMS[index]} {location}" if location in GULF_CITIES
         else f"{term} {location}"
         for index, term in enumerate(terms)
     ]
@@ -566,7 +593,7 @@ class ExaProvider:
         api_key = os.getenv("EXA_API_KEY", "").strip()
         if not api_key:
             raise DiscoveryConfigurationError("Set EXA_API_KEY in backend/.env before using Web Search.")
-        country_codes = {"singapore": "SG", "malaysia": "MY", "saudi arabia": "SA", "united arab emirates": "AE"}
+        country_codes = {"singapore": "SG", "malaysia": "MY", "saudi arabia": "SA", "united arab emirates": "AE", "qatar": "QA", "indonesia": "ID"}
         body: dict[str, Any] = {
             "query": query,
             "type": "auto",
@@ -1289,7 +1316,7 @@ def discover(
         fallback_reason = f"Open fallback needed: only {shown_after_planned_queries} validated listings after the four preferred-domain queries."
     if shown_after_planned_queries < MIN_SHOW_RESULTS_BEFORE_FALLBACK and calls_used < max_searches and not limit_reached:
         fallback_query = f"{program} internship {location}"
-        if location in {"Riyadh", "Dubai"}:
+        if location in GULF_CITIES:
             fallback_query += " co-op cooperative training summer training trainee for students"
         if progress_callback:
             progress_callback("planning")

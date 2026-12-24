@@ -7,8 +7,8 @@ import {
 import { API_CONFIG, apiRequest } from '../../services/apiClient';
 import { useApp } from '../../context/AppContext';
 
-const PROGRAMMES = ['Software Engineering', 'Artificial Intelligence', 'Information Technology', 'Data Science/Analytics'];
-const LOCATIONS = ['Kuala Lumpur', 'Singapore', 'Riyadh', 'Dubai'];
+const PROGRAMMES = ['Software Engineering', 'Artificial Intelligence', 'Information Technology', 'Data Science/Analytics', 'Cyber Security', 'Accounting & Finance (FinTech)'];
+const LOCATIONS = ['Kuala Lumpur', 'Singapore', 'Riyadh', 'Dubai', 'Doha', 'Jakarta'];
 const CATEGORY_OPTIONS = [
   { value: 'videos', label: 'Videos', icon: Video },
   { value: 'news', label: 'News & industry insights', icon: Sparkles },
@@ -517,7 +517,7 @@ export const LearningResourcesPage: React.FC = () => {
             {eventType === 'apu_in_person' && <div className="grid gap-3 sm:grid-cols-2"><label className={labelClass}>APU campus city<select className={fieldClass} value={form.eventCity} onChange={(event) => { const city = event.target.value; setForm((current) => ({ ...current, eventCity: city, locations: city ? [city] : [] })); }}><option value="">Choose city</option>{LOCATIONS.map((city) => <option key={city}>{city}</option>)}</select></label><label className={labelClass}>APU venue type<select className={fieldClass} value={form.venueType} onChange={(event) => setField('venueType', event.target.value)}><option value="">Choose venue type</option><option value="auditorium">Auditorium</option><option value="classroom">Classroom / room</option><option value="computer_lab">Computer lab</option><option value="other">Other campus venue</option></select></label><label className={`${labelClass} sm:col-span-2`}>Room or venue number<input className={fieldClass} value={form.room} onChange={(event) => setField('room', event.target.value)} placeholder="For example: Auditorium 2, Room 74, Lab 5B" /></label></div>}
             {eventType === 'city_in_person' && <div className="grid gap-3 sm:grid-cols-2"><label className={labelClass}>City<select className={fieldClass} value={form.eventCity} onChange={(event) => { const city = event.target.value; setForm((current) => ({ ...current, eventCity: city, locations: city ? [city] : [] })); }}><option value="">Choose city</option>{LOCATIONS.map((city) => <option key={city}>{city}</option>)}</select></label><label className={labelClass}>Venue name<input className={fieldClass} value={form.venueName} onChange={(event) => setField('venueName', event.target.value)} placeholder="Venue" /></label><label className={`${labelClass} sm:col-span-2`}>Full address<input className={fieldClass} value={form.address} onChange={(event) => setField('address', event.target.value)} placeholder="Street, district, city" /></label></div>}
             {isOnline && <label className={labelClass}>Course or joining URL<input type="url" className={fieldClass} value={form.onlineUrl} onChange={(event) => setField('onlineUrl', event.target.value)} placeholder="https://…" /></label>}
-            <label className={labelClass}>Time zone<select className={fieldClass} value={form.timezone} onChange={(event) => setField('timezone', event.target.value)}>{['Asia/Kuala_Lumpur', 'Asia/Singapore', 'Asia/Riyadh', 'Asia/Dubai'].map((zone) => <option key={zone} value={zone}>{zone.replaceAll('_', ' ')}</option>)}</select></label>
+            <label className={labelClass}>Time zone<select className={fieldClass} value={form.timezone} onChange={(event) => setField('timezone', event.target.value)}>{['Asia/Kuala_Lumpur', 'Asia/Singapore', 'Asia/Riyadh', 'Asia/Dubai', 'Asia/Qatar', 'Asia/Jakarta'].map((zone) => <option key={zone} value={zone}>{zone.replaceAll('_', ' ')}</option>)}</select></label>
           </section>}
 
           <MultiChoice label="Programmes this resource is for" choices={PROGRAMMES} value={form.programmes} onChange={(value) => setField('programmes', value)} />

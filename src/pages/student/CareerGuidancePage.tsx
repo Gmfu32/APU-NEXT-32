@@ -3,8 +3,8 @@ import { BookOpen, CalendarDays, ExternalLink, GraduationCap, MapPin, Play, Spar
 import { useApp } from '../../context/AppContext';
 import { API_CONFIG, apiRequest } from '../../services/apiClient';
 
-const PROGRAMMES = ['Software Engineering', 'Artificial Intelligence', 'Information Technology', 'Data Science/Analytics'];
-const LOCATIONS = ['Kuala Lumpur', 'Singapore', 'Riyadh', 'Dubai'];
+const PROGRAMMES = ['Software Engineering', 'Artificial Intelligence', 'Information Technology', 'Data Science/Analytics', 'Cyber Security', 'Accounting & Finance (FinTech)'];
+const LOCATIONS = ['Kuala Lumpur', 'Singapore', 'Riyadh', 'Dubai', 'Doha', 'Jakarta'];
 const CATEGORIES = [
   { value: 'all', label: 'For you', icon: BookOpen },
   { value: 'videos', label: 'Videos', icon: Video },
@@ -55,13 +55,12 @@ const categoryLabels: Record<string, string> = {
 
 function studentProgramme(profile: { programmeId?: string; degree: string; major: string }): string | null {
   const text = `${profile.programmeId || ''} ${profile.degree || ''} ${profile.major || ''}`.toLowerCase();
+  if (/cyber security|cyber-security/.test(text)) return 'Cyber Security';
+  if (/fintech|accounting/.test(text)) return 'Accounting & Finance (FinTech)';
   if (/software/.test(text)) return 'Software Engineering';
   if (/artificial intelligence|intelligent systems|artificial-intelligence/.test(text)) return 'Artificial Intelligence';
   if (/information technology|cloud computing|information-technology/.test(text)) return 'Information Technology';
   if (/data science|data analytics|data-analytics|analytics/.test(text)) return 'Data Science/Analytics';
-  // Learn has four programme groups; these degrees read the closest one.
-  if (/cyber security|cyber-security/.test(text)) return 'Information Technology';
-  if (/fintech|accounting/.test(text)) return 'Data Science/Analytics';
   return null;
 }
 
