@@ -39,9 +39,30 @@ Sign-up creates an account in the database. Passwords are salted and hashed on t
 
 Matching is deterministic NLP-style keyword matching: it normalizes common skill aliases and compares listing requirements to profile skills, interests, projects, work experience, and bio. Programme, location, and placement dates contribute to the score and reasons without silently rejecting a listing just because one field was left blank. A score is a relevance signal, not a probability of being hired. Each listing is checked again when a profile or listing changes; multiple students may match one listing.
 
+## Career Support bookings
+
+Career Centre staff open time slots on the **Requests** page (Schedule tab): service (CV review, mock interview, or either), date, start, length, in person or online, room or link, number of students, and an optional weekly repeat. Students book from **Career Guidance → Career Support** in four steps. A CV review uses the CV saved on the student's profile; a mock interview can be with staff or with another registered student found by name search. Name, email, programme and location come from the profile. Students say whether it is for a real interview (company and role) or practice, and pick the interview type: behavioural, technical, situational or case. When no staff slot suits them they join the queue with the times they are usually free.
+
+Staff see every staff booking in the **Booking queue** tab and can confirm, offer another time or slot, decline, or mark it done with written feedback. A peer request goes to the other student's **My Requests → Received** tab, where they can accept, decline or propose another time; the sender then accepts the new time or cancels. Each request keeps a timeline (sent, new time proposed, confirmed, done). Removing a slot puts its bookings back in the queue. Slots and bookings live in `career_support_slots` and `career_support_bookings` (migration `0014`; the API also creates the tables on startup). Times are stored in UTC and shown in the browser's time zone. No emails are sent for these yet.
+
+`python scripts/seed_career_support_demo.py` (from `backend`) adds demo slots for the next 8 weekdays and three demo students to search for; add `--student you@example.com` for a demo request in your Received tab, and `--remove` to delete every demo record (their ids start with `demo-`).
+
+## Career Centre dashboard
+
+The Career Centre home page (**Dashboard**) shows live counts from `GET /api/v1/admin/dashboard/overview`, a read-only, staff-only endpoint that returns students, employers, listings, learning resources and Career Support bookings in one response. The browser applies the filters, so changing one updates every number at once, and the page refreshes itself every minute.
+
+- **Filters:** date range (records created in that period), programme, location (listing, company and resource locations), internship source (CareerJet, Exa, Employer, Career Centre), resource category (the four Learning Resources categories; guides and skills count as one) and home country. Clicking a country on the map, a location, a category or a programme also filters.
+- **Map:** an interactive world map (d3-geo with the bundled `world-atlas` 1:50m outlines, loaded only on this page). It shows how many students come from each country and never individual students. Students set **Home country** on My Profile; students who haven't are counted as "Not set".
+- **Students:** search by name, email, student ID or country, then click a student for their programme, strong matches (score 80+), applications, and CV review and mock interview requests.
+- **Download report (PDF):** builds an A4 PDF of the numbers, charts and map with the current filters listed at the top. The student list is left out of the report.
+
+`python scripts/seed_dashboard_demo.py` (from `backend`, after the API has started once) adds made-up students from several countries, companies, listings from each source, learning resources and bookings so the dashboard has something to show. `--remove` deletes them again; their ids start with `demo-dash-`.
+
+Sample records from both seed scripts are flagged with an `is_demo` column (migration `0015_demo_record_flag`; on SQLite the API also adds it on startup), so real students, companies and bookings are never mixed up with them. Real records keep `is_demo = false`. While any sample records exist, the Career Centre dashboard shows one small "Sample data" note at the bottom of the page.
+
 ## Career Guide requests
 
-The student Learn page and Career Centre Requests page are intentionally blank in the current frontend. The request API, stored records, and uploaded files remain in the backend; request forms and staff review controls are not currently exposed in the UI. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.
+The older Career Guide request API (`/career-guidance/requests`) and its stored records remain in the backend but are not used by the Career Support pages. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.
 
 ## APU NEXT AI assistant
 
@@ -66,6 +87,15 @@ If Careerjet returns `Unauthorized access from IP ...` (HTTP 403), it identifies
 The event-interest form is a student-side confirmation flow and does not reserve an official event place. The SD Guthrie confirmation panel shows the supplied date/time and Auditorium 5, Level 3, together with the QR image stored in `public/assets/event-qr.webp`.
 
 Resume parsing accepts text-based PDF or DOCX and returns suggested fields for a student review step. It is heuristic extraction, so students must correct fields before saving; scanned PDFs and complex layouts can be missed. The uploaded CV used for parsing is not persisted by the profile parser.
+
+## Learning Resources discovery
+
+Career Centre staff can search for content in every Learning Resources category from **Learning Resources**. YouTube uses `YOUTUBE_API_KEY`; news, events and courses, and CV, interview and skills guidance use Exa (`EXA_API_KEY`) with Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`). Each search takes one programme and one city, and returns suggestions only: staff open a suggestion in the resource form, check it against its source, then save, submit, and publish it as usual.
+
+- **Events & courses** searches APU events first, then in-person events in the chosen city, online live sessions, and self-paced courses. Listing, group, social, and job pages are dropped before Gemini; Gemini reads the event date, time, and venue from the page, and events without a clear date, already over, or more than 120 days away are left out. APU events are listed first; on-campus APU events still need a venue type and room before saving.
+- **CV, interview & skills** searches CV guides and template sites, interview preparation (tagged technical or behavioural), and the skills employers in the chosen country ask for. Country-specific guidance is listed first; personal CV files and job adverts are dropped.
+
+Every search is logged in `learning_resource_discovery_runs` with its queries, filtered pages and reasons. Published events drop off the student Learn page after their last day. Searches run when staff press the button; there is no weekly schedule yet.
 
 ## Before public hosting
 

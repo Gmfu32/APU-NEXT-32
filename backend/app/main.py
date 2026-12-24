@@ -1,5 +1,6 @@
 """APU NEXT API: account access, student profiles, opportunity matching and requests."""
 import base64
+import contextvars
 import hashlib
 import hmac
 import html
@@ -27,10 +28,14 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, create_engine, func, select
+from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, Text, create_engine, false, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
+from . import learning_discovery
+from . import career_support
+from . import notifications
+from . import dashboard
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
@@ -97,6 +102,7 @@ class Account(Base):
     employer_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     approval_status: Mapped[str] = mapped_column(String(20), default="Approved")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class Student(Base):
@@ -106,6 +112,7 @@ class Student(Base):
     cv_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     cv_file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class OpportunityRecord(Base):
@@ -114,6 +121,7 @@ class OpportunityRecord(Base):
     status: Mapped[str] = mapped_column(String(30), default="Approved")
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class Match(Base):
@@ -126,6 +134,7 @@ class Match(Base):
     reasons: Mapped[list[str]] = mapped_column(JSON)
     response: Mapped[str | None] = mapped_column(String(30), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class StudentApplication(Base):
@@ -137,6 +146,7 @@ class StudentApplication(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     cv_share_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class ApprovalEvent(Base):
@@ -187,6 +197,39 @@ class CareerRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class CareerSupportSlot(Base):
+    __tablename__ = "career_support_slots"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    staff_id: Mapped[str] = mapped_column(String(80), index=True)
+    service: Mapped[str] = mapped_column(String(30), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    mode: Mapped[str] = mapped_column(String(20), default="In person")
+    location: Mapped[str] = mapped_column(String(300), default="")
+    capacity: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
+
+
+class CareerSupportBooking(Base):
+    __tablename__ = "career_support_bookings"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    provider: Mapped[str] = mapped_column(String(20), index=True)
+    requester_id: Mapped[str] = mapped_column(String(80), index=True)
+    recipient_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    staff_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    slot_id: Mapped[str | None] = mapped_column(String(80), index=True, nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
+
+
 class LearningResource(Base):
     __tablename__ = "learning_resources"
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -195,6 +238,7 @@ class LearningResource(Base):
     created_by: Mapped[str] = mapped_column(String(80), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class LearningResourceDiscoveryRun(Base):
@@ -367,6 +411,35 @@ class CareerRequestEmailPayload(BaseModel):
     action: str = Field(pattern="^(event_interest|mock_interview|cv_review)$")
 
 
+class CareerSupportSlotPayload(BaseModel):
+    service: str = Field(pattern="^(cv_review|mock_interview|both)$")
+    starts_at: str = Field(alias="startsAt")
+    duration_minutes: int = Field(default=30, alias="durationMinutes", ge=15, le=120)
+    mode: str = Field(default="In person", pattern="^(In person|Online)$")
+    location: str = Field(default="", max_length=300)
+    capacity: int = Field(default=1, ge=1, le=10)
+    repeat_weeks: int = Field(default=0, alias="repeatWeeks", ge=0, le=8)
+
+
+class CareerSupportBookingPayload(BaseModel):
+    kind: str = Field(pattern="^(cv_review|mock_interview)$")
+    provider: str = Field(default="staff", pattern="^(staff|peer)$")
+    slot_id: str | None = Field(default=None, alias="slotId")
+    join_queue: bool = Field(default=False, alias="joinQueue")
+    availability: str = Field(default="", max_length=300)
+    peer_id: str | None = Field(default=None, alias="peerId")
+    proposed_time: str | None = Field(default=None, alias="proposedTime")
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class CareerSupportActionPayload(BaseModel):
+    action: str = Field(pattern="^(accept|reschedule|reject|cancel|complete)$")
+    slot_id: str | None = Field(default=None, alias="slotId")
+    proposed_time: str | None = Field(default=None, alias="proposedTime")
+    note: str = Field(default="", max_length=500)
+    feedback: str = Field(default="", max_length=3000)
+
+
 class AuthPayload(BaseModel):
     email: str
     password: str = Field(min_length=8)
@@ -418,6 +491,27 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 bearer = HTTPBearer(auto_error=False)
+
+# The frontend address that made the current request, so email links follow whatever port the
+# app runs on (3000, 3001, ...). Only origins the CORS settings already allow are trusted.
+REQUEST_APP_ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar("request_app_origin", default="")
+
+
+def trusted_app_origin(origin: str) -> str:
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return ""
+    allowed = [item.strip().rstrip("/") for item in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",") if item.strip()]
+    pattern = os.getenv("CORS_ORIGIN_REGEX", r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+    if origin in allowed or (pattern and re.fullmatch(pattern, origin)):
+        return origin
+    return ""
+
+
+@app.middleware("http")
+async def remember_app_origin(request: Request, call_next: Any) -> Any:
+    REQUEST_APP_ORIGIN.set(trusted_app_origin(request.headers.get("origin", "")))
+    return await call_next(request)
 
 KNOWLEDGE_PATH = BACKEND_DIR / "knowledge" / "apu_internship_documents.txt"
 
@@ -565,6 +659,62 @@ def is_career_centre_listing(data: dict[str, Any]) -> bool:
     return str(data.get("sourceLabel", "")).startswith("Career Centre")
 
 
+def run_later(background_tasks: BackgroundTasks | None, func: Any, *args: Any) -> None:
+    """Send a notification after the response; outside a request (tests, scripts) skip it."""
+    if isinstance(background_tasks, BackgroundTasks):
+        background_tasks.add_task(func, *args)
+
+
+def app_base_url() -> str:
+    """The frontend that made this request, otherwise APP_BASE_URL, otherwise localhost:3000."""
+    return REQUEST_APP_ORIGIN.get() or os.getenv("APP_BASE_URL", "").strip().rstrip("/") or "http://localhost:3000"
+
+
+def employer_company_name(employer: Account) -> str:
+    return str((employer.employer_profile or {}).get("companyName") or employer.name)
+
+
+def notify_company_signup(employer_id: str, company_name: str, company_email: str, contact_name: str) -> str:
+    staff_email = os.getenv("CAREER_CENTER_EMAIL", "").strip()
+    portal_url = app_base_url()
+
+    def smtp_fallback() -> str:
+        if not staff_email:
+            return "not_configured"
+        return send_email(staff_email, f"APU NEXT | New company waiting for approval: {company_name}", f"Hi Career Centre team,\n\n{company_name} has just signed up on APU NEXT and is waiting for approval.\nContact: {contact_name} ({company_email})\n\nOpen the Career Centre portal and go to Company registrations to approve or reject it: {portal_url}\n\nAPU NEXT")
+
+    return notifications.notify(
+        "company_signup",
+        f"company_signup:{employer_id}",
+        {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
+        fallback=smtp_fallback,
+    )
+
+
+def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str) -> str:
+    portal_url = app_base_url()
+    if decision == "approved":
+        subject, body = "APU NEXT | Your employer account is approved", f"Hi {contact_name},\n\nGood news: the APU Career Centre has approved {company_name} on APU NEXT. You can sign in now and post your internships: {portal_url}\n\nAPU Career Centre"
+    else:
+        subject, body = "APU NEXT | Update on your employer registration", f"Hi {contact_name},\n\nThank you for registering {company_name} on APU NEXT. After review, the APU Career Centre was not able to approve the account this time.\n\nIf you think this is a mistake, you can reply to this email and the Career Centre will take another look.\n\nAPU Career Centre"
+    return notifications.notify(
+        "company_decision",
+        f"company_decision:{employer_id}:{decision}",
+        {"decision": decision, "company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
+        fallback=lambda: send_email(company_email, subject, body),
+    )
+
+
+def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None) -> str:
+    session_date, session_time = notifications.local_date_time(scheduled_at)
+    return notifications.notify(
+        "session_confirmed",
+        f"session_confirmed:{booking_id}:{scheduled_at.isoformat() if scheduled_at else ''}",
+        {"student_name": student_name, "student_email": student_email, "session_type": session_type, "session_date": session_date, "session_time": session_time},
+        fallback=lambda: send_email(student_email, f"APU NEXT | Your Career Support session is confirmed: {session_date} at {session_time}", f"Hi {student_name},\n\nYour Career Support session is confirmed.\n\nSession: {session_type}\nDate: {session_date}\nTime: {session_time}\n\nYou can see it under My Requests in APU NEXT. If you can no longer make it, please let the Career Centre know.\n\nAPU Career Centre"),
+    )
+
+
 def notify_student_match(db: Session, student_id: str, opportunity: dict[str, Any], score: int) -> str:
     event_id = f"match-email:{student_id}:{opportunity.get('id')}"
     if db.get(ApprovalEvent, event_id):
@@ -572,9 +722,14 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     account = db.get(Account, student_id)
     if not account:
         return "no_account"
-    link = f"{os.getenv('APP_BASE_URL', 'http://localhost:3000')}/?page=opportunities&opportunity={opportunity.get('id')}"
-    status = send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection.")
-    if status == "sent":
+    link = f"{app_base_url()}/?page=opportunities&opportunity={opportunity.get('id')}"
+    status = notifications.notify(
+        "strong_match",
+        event_id,
+        {"student_name": account.name, "student_email": account.email, "internship_title": opportunity.get("title", "Internship"), "company_name": opportunity.get("company", "the listed company"), "match_score": score, "portal_url": link},
+        fallback=lambda: send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection."),
+    )
+    if status in ("sent", "n8n"):
         db.add(ApprovalEvent(id=event_id, opportunity_id=str(opportunity.get("id")), action="match_email_sent", actor=student_id))
     return status
 
@@ -601,6 +756,9 @@ def recompute(db: Session, student_id: str) -> None:
             row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["Opportunity is no longer published"]
 
 
+DEMO_FLAG_TABLES = ("accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources")
+
+
 @app.on_event("startup")
 def initialize_database() -> None:
     refresh_careerjet_ip_status()
@@ -623,6 +781,15 @@ def initialize_database() -> None:
                 connection.exec_driver_sql("ALTER TABLE internship_report_files ADD COLUMN status VARCHAR(30) DEFAULT 'Draft'")
             if "reviewer_comment" not in report_file_columns:
                 connection.exec_driver_sql("ALTER TABLE internship_report_files ADD COLUMN reviewer_comment TEXT DEFAULT ''")
+    with engine.begin() as connection:
+        # Sample (demo) records are kept apart from real ones with an is_demo flag.
+        # Only the seed scripts set it; real ids are random UUIDs and never start with "demo-".
+        if DATABASE_URL.startswith("sqlite"):
+            for table in DEMO_FLAG_TABLES:
+                table_columns = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()}
+                if "is_demo" not in table_columns:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0")
+                    connection.exec_driver_sql(f"UPDATE {table} SET is_demo = 1 WHERE id LIKE 'demo-%'")
     with Session(engine) as db:
         for student in db.scalars(select(Student)).all():
             if student.data.get("programmeId"):
@@ -646,7 +813,7 @@ def list_programmes() -> list[dict[str, Any]]:
 
 
 @app.post("/api/v1/auth/register", status_code=201)
-def register(payload: AuthPayload) -> dict[str, Any]:
+def register(payload: AuthPayload, background_tasks: BackgroundTasks = None) -> dict[str, Any]:  # type: ignore[assignment]
     role = payload.role or "student"
     if role not in {"student", "employer", "admin"}:
         raise HTTPException(422, "Choose a valid account type")
@@ -678,6 +845,7 @@ def register(payload: AuthPayload) -> dict[str, Any]:
         db.commit()
         db.refresh(account)
         if role == "employer":
+            run_later(background_tasks, notify_company_signup, account.id, account.name, account.email, account.name)
             return {"token": "", "user": {"id": account.id, "name": account.name, "email": account.email, "role": account.role, "subtitle": "Employer", "initials": "".join(part[0] for part in account.name.split()[:2]).upper(), "verifiedEmail": False}, "approvalStatus": "Pending", "message": "Company registration submitted. Career Centre approval is required before sign in."}
         return account_result(account)
 
@@ -766,13 +934,16 @@ def get_admin_employer_detail(employer_id: str, account: Account = Depends(requi
 
 
 @app.put("/api/v1/admin/employers/{employer_id}/decision")
-def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account: Account = Depends(require_role("admin"))) -> dict[str, str]:
+def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account: Account = Depends(require_role("admin")), background_tasks: BackgroundTasks = None) -> dict[str, str]:  # type: ignore[assignment]
     with Session(engine) as db:
         employer = db.get(Account, employer_id)
         if not employer or employer.role != "employer":
             raise HTTPException(404, "Employer account not found")
+        previous_status = employer.approval_status
         employer.approval_status = "Approved" if payload.decision == "approve" else "Rejected"
         db.commit()
+        if employer.approval_status != previous_status:
+            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name)
         return {"id": employer.id, "approvalStatus": employer.approval_status}
 
 
@@ -1826,6 +1997,343 @@ def email_career_request(
         return {"status": "sent", "requestId": request_id, "recipient": student_email}
 
 
+# ---------------------------------------------------------------------------
+# Career Support: staff time slots, the staff booking queue and peer requests
+# ---------------------------------------------------------------------------
+
+
+def _student_summary(db: Session, account_id: str | None) -> dict[str, Any] | None:
+    if not account_id:
+        return None
+    account = db.get(Account, account_id)
+    if not account:
+        return None
+    student = db.get(Student, account_id)
+    profile = student.data if student else {}
+    locations = profile.get("preferredLocations") or []
+    return {
+        "id": account.id,
+        "name": account.name,
+        "email": account.email,
+        "programme": str(profile.get("degree") or ""),
+        "location": str(locations[0]) if locations else "",
+        "initials": "".join(part[0] for part in account.name.split()[:2]).upper(),
+    }
+
+
+def _slot_taken_count(db: Session, slot_id: str, exclude_booking_id: str | None = None) -> int:
+    query = select(func.count()).select_from(CareerSupportBooking).where(
+        CareerSupportBooking.slot_id == slot_id,
+        CareerSupportBooking.status.in_(career_support.SLOT_HOLDING_STATUSES),
+    )
+    if exclude_booking_id:
+        query = query.where(CareerSupportBooking.id != exclude_booking_id)
+    return int(db.scalar(query) or 0)
+
+
+def _slot_result(db: Session, slot: CareerSupportSlot) -> dict[str, Any]:
+    staff = db.get(Account, slot.staff_id)
+    taken = _slot_taken_count(db, slot.id)
+    return {
+        "id": slot.id,
+        "service": slot.service,
+        "startsAt": career_support.iso_utc(slot.starts_at),
+        "durationMinutes": slot.duration_minutes,
+        "mode": slot.mode,
+        "location": slot.location,
+        "capacity": slot.capacity,
+        "booked": taken,
+        "remaining": max(slot.capacity - taken, 0),
+        "status": slot.status,
+        "staffName": staff.name if staff else "Career Centre",
+    }
+
+
+def _usable_slot(db: Session, slot_id: str, service: str, exclude_booking_id: str | None = None) -> CareerSupportSlot:
+    slot = db.get(CareerSupportSlot, slot_id)
+    if not slot or slot.status != "open" or not career_support.slot_matches_service(slot.service, service):
+        raise HTTPException(404, "That time slot is no longer available")
+    if slot.starts_at <= career_support.utc_now():
+        raise HTTPException(409, "That time slot has already started")
+    if _slot_taken_count(db, slot.id, exclude_booking_id) >= slot.capacity:
+        raise HTTPException(409, "That time slot was just taken. Choose another or join the queue")
+    return slot
+
+
+def _booking_viewer_side(booking: CareerSupportBooking, account: Account) -> str:
+    if account.role == "admin" and booking.provider == "staff":
+        return "staff"
+    if account.id == booking.requester_id:
+        return "requester"
+    if booking.provider == "peer" and account.id == booking.recipient_id:
+        return "recipient"
+    raise HTTPException(403, "This request belongs to someone else")
+
+
+def _booking_result(db: Session, booking: CareerSupportBooking, viewer_side: str) -> dict[str, Any]:
+    data = booking.data or {}
+    slot = db.get(CareerSupportSlot, booking.slot_id) if booking.slot_id else None
+    staff = db.get(Account, booking.staff_id) if booking.staff_id else None
+    requester = data.get("requester") or _student_summary(db, booking.requester_id) or {}
+    recipient = _student_summary(db, booking.recipient_id) if booking.provider == "peer" else None
+    if recipient and booking.status not in ("accepted", "completed"):
+        recipient.pop("email", None)
+    cv_visible = bool(data.get("cvFileName")) and (viewer_side in ("requester", "staff") or bool(data.get("details", {}).get("shareCv")))
+    return {
+        "id": booking.id,
+        "kind": booking.kind,
+        "provider": booking.provider,
+        "status": booking.status,
+        "awaiting": data.get("awaiting", ""),
+        "scheduledAt": career_support.iso_utc(booking.scheduled_at),
+        "durationMinutes": slot.duration_minutes if slot else int(data.get("durationMinutes") or 45),
+        "mode": slot.mode if slot else data.get("mode", ""),
+        "location": slot.location if slot else data.get("location", ""),
+        "slotId": booking.slot_id,
+        "availability": data.get("availability", ""),
+        "details": data.get("details", {}),
+        "requester": requester,
+        "recipient": recipient,
+        "staffName": staff.name if staff else (_slot_result(db, slot)["staffName"] if slot else ""),
+        "cvFileName": data.get("cvFileName") if cv_visible else None,
+        "feedback": data.get("feedback", ""),
+        "history": booking.history or [],
+        "createdAt": career_support.iso_utc(booking.created_at),
+        "updatedAt": career_support.iso_utc(booking.updated_at),
+        "viewerSide": viewer_side,
+        "actions": career_support.available_actions(booking.status, str(data.get("awaiting") or ""), booking.provider, viewer_side),
+    }
+
+
+@app.get("/api/v1/career-support/slots")
+def list_open_support_slots(service: str = Query("cv_review", pattern="^(cv_review|mock_interview)$"), account: Account = Depends(require_role("student"))) -> list[dict[str, Any]]:
+    now = career_support.utc_now()
+    with Session(engine) as db:
+        slots = db.scalars(
+            select(CareerSupportSlot)
+            .where(CareerSupportSlot.status == "open", CareerSupportSlot.starts_at > now, CareerSupportSlot.service.in_((service, "both")))
+            .order_by(CareerSupportSlot.starts_at)
+            .limit(200)
+        ).all()
+        return [result for slot in slots if (result := _slot_result(db, slot))["remaining"] > 0]
+
+
+@app.get("/api/v1/career-support/peers")
+def search_support_peers(q: str = Query("", max_length=80), account: Account = Depends(require_role("student"))) -> list[dict[str, Any]]:
+    term = " ".join(q.split())
+    with Session(engine) as db:
+        query = select(Account).where(Account.role == "student", Account.id != account.id)
+        if term:
+            query = query.where(func.lower(Account.name).contains(term.lower()))
+        rows = db.scalars(query.order_by(Account.name).limit(8)).all()
+        peers = []
+        for row in rows:
+            summary = _student_summary(db, row.id) or {}
+            summary.pop("email", None)
+            student = db.get(Student, row.id)
+            summary["skills"] = [str(skill) for skill in (student.data.get("skills") or [])[:3]] if student else []
+            peers.append(summary)
+        return peers
+
+
+@app.post("/api/v1/career-support/bookings", status_code=201)
+def create_support_booking(payload: CareerSupportBookingPayload, account: Account = Depends(require_role("student"))) -> dict[str, Any]:
+    try:
+        details = career_support.validate_request_details(payload.kind, payload.details)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if payload.kind == "cv_review" and payload.provider != "staff":
+        raise HTTPException(422, "CV reviews are done by the Career Centre")
+    now = career_support.utc_now()
+    with Session(engine) as db:
+        student = db.get(Student, account.id)
+        has_cv = bool(student and student.cv_file_path and Path(student.cv_file_path).is_file())
+        if payload.kind == "cv_review" and not has_cv:
+            raise HTTPException(422, "Upload your CV in My Profile first")
+        requester = _student_summary(db, account.id)
+        open_same_query = select(func.count()).select_from(CareerSupportBooking).where(
+            CareerSupportBooking.requester_id == account.id,
+            CareerSupportBooking.kind == payload.kind,
+            CareerSupportBooking.provider == payload.provider,
+            CareerSupportBooking.status.in_(career_support.OPEN_STATUSES),
+        )
+        if payload.provider == "peer":
+            open_same_query = open_same_query.where(CareerSupportBooking.recipient_id == payload.peer_id)
+        open_same = int(db.scalar(open_same_query) or 0)
+        if open_same >= (1 if payload.provider == "peer" else 2):
+            raise HTTPException(409, "You already have an open request like this one. You can find it in My Requests")
+        data: dict[str, Any] = {
+            "details": details,
+            "requester": requester,
+            "cvFileName": student.cv_file_name if has_cv and (payload.kind == "cv_review" or details.get("shareCv")) else None,
+            "availability": payload.availability.strip(),
+        }
+        booking = CareerSupportBooking(id=str(uuid.uuid4()), kind=payload.kind, provider=payload.provider, requester_id=account.id, data=data, created_at=now, updated_at=now)
+        if payload.provider == "staff":
+            if payload.slot_id:
+                slot = _usable_slot(db, payload.slot_id, payload.kind)
+                booking.slot_id, booking.scheduled_at, booking.staff_id = slot.id, slot.starts_at, slot.staff_id
+                booking.status = "pending"
+                data["awaiting"] = "staff"
+                booking.history = [career_support.history_entry("pending", account.name, "", now, slot.starts_at)]
+            elif payload.join_queue:
+                if not payload.availability.strip():
+                    raise HTTPException(422, "Tell the Career Centre when you are usually free")
+                booking.status = "queued"
+                data["awaiting"] = "staff"
+                booking.history = [career_support.history_entry("queued", account.name, "", now)]
+            else:
+                raise HTTPException(422, "Choose a time slot or join the queue")
+        else:
+            peer = db.get(Account, payload.peer_id or "")
+            if not peer or peer.role != "student" or peer.id == account.id:
+                raise HTTPException(422, "Choose another registered student")
+            try:
+                proposed = career_support.parse_client_time(payload.proposed_time)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if proposed <= now:
+                raise HTTPException(422, "Propose a time in the future")
+            booking.recipient_id, booking.scheduled_at = peer.id, proposed
+            booking.status = "pending"
+            data["awaiting"] = "recipient"
+            data["durationMinutes"] = 45
+            booking.history = [career_support.history_entry("pending", account.name, "", now, proposed)]
+        booking.data = data
+        db.add(booking)
+        db.commit()
+        db.refresh(booking)
+        return _booking_result(db, booking, "requester")
+
+
+@app.get("/api/v1/career-support/bookings")
+def list_support_bookings(account: Account = Depends(require_role("student"))) -> dict[str, list[dict[str, Any]]]:
+    with Session(engine) as db:
+        sent = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.requester_id == account.id).order_by(CareerSupportBooking.created_at.desc())).all()
+        received = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.provider == "peer", CareerSupportBooking.recipient_id == account.id).order_by(CareerSupportBooking.created_at.desc())).all()
+        return {
+            "sent": [_booking_result(db, item, "requester") for item in sent],
+            "received": [_booking_result(db, item, "recipient") for item in received],
+        }
+
+
+def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account, staff_route: bool, background_tasks: BackgroundTasks | None = None) -> dict[str, Any]:
+    with Session(engine) as db:
+        booking = db.get(CareerSupportBooking, booking_id)
+        if not booking:
+            raise HTTPException(404, "Request not found")
+        side = _booking_viewer_side(booking, account)
+        if staff_route != (side == "staff"):
+            raise HTTPException(403, "Use the matching page for this request")
+        new_time: datetime | None = None
+        if payload.slot_id and side == "staff" and payload.action in ("accept", "reschedule"):
+            slot = _usable_slot(db, payload.slot_id, booking.kind, exclude_booking_id=booking.id)
+            booking.slot_id, booking.staff_id, new_time = slot.id, slot.staff_id, slot.starts_at
+        elif payload.proposed_time and payload.action in ("accept", "reschedule"):
+            try:
+                new_time = career_support.parse_client_time(payload.proposed_time)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            if side == "staff" and new_time != booking.scheduled_at:
+                booking.slot_id = None
+        if side == "staff" and payload.action == "accept" and booking.status == "pending" and booking.slot_id and new_time is None:
+            _usable_slot(db, booking.slot_id, booking.kind, exclude_booking_id=booking.id)
+        try:
+            career_support.apply_transition(booking, side, payload.action, actor_name=account.name, new_time=new_time, note=payload.note, feedback=payload.feedback)
+        except career_support.TransitionError as error:
+            raise HTTPException(409, str(error)) from error
+        if side == "staff" and not booking.staff_id:
+            booking.staff_id = account.id
+        booking.updated_at = career_support.utc_now()
+        db.commit()
+        db.refresh(booking)
+        if side == "staff" and payload.action == "accept" and booking.status == "accepted":
+            student = db.get(Account, booking.requester_id)
+            if student:
+                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at)
+        return _booking_result(db, booking, side)
+
+
+@app.post("/api/v1/career-support/bookings/{booking_id}/actions")
+def act_on_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("student"))) -> dict[str, Any]:
+    return _act_on_booking(booking_id, payload, account, staff_route=False)
+
+
+@app.get("/api/v1/career-support/bookings/{booking_id}/cv")
+def download_support_booking_cv(booking_id: str, account: Account = Depends(require_role("student", "admin"))) -> FileResponse:
+    with Session(engine) as db:
+        booking = db.get(CareerSupportBooking, booking_id)
+        if not booking:
+            raise HTTPException(404, "Request not found")
+        side = _booking_viewer_side(booking, account)
+        details = (booking.data or {}).get("details", {})
+        if side == "recipient" and not details.get("shareCv"):
+            raise HTTPException(403, "The student did not share their CV")
+        student = db.get(Student, booking.requester_id)
+        if not (booking.data or {}).get("cvFileName") or not student or not student.cv_file_path or not Path(student.cv_file_path).is_file():
+            raise HTTPException(404, "The CV is no longer on the student's profile")
+        path = Path(student.cv_file_path)
+        return FileResponse(path, filename=student.cv_file_name or path.name)
+
+
+@app.get("/api/v1/admin/career-support/slots")
+def list_staff_support_slots(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    since = career_support.utc_now() - timedelta(days=1)
+    with Session(engine) as db:
+        slots = db.scalars(select(CareerSupportSlot).where(CareerSupportSlot.status == "open", CareerSupportSlot.starts_at > since).order_by(CareerSupportSlot.starts_at).limit(500)).all()
+        return [_slot_result(db, slot) for slot in slots]
+
+
+@app.post("/api/v1/admin/career-support/slots", status_code=201)
+def create_staff_support_slots(payload: CareerSupportSlotPayload, account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    try:
+        first = career_support.parse_client_time(payload.starts_at)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if first <= career_support.utc_now():
+        raise HTTPException(422, "Choose a time in the future")
+    location = " ".join(payload.location.split())
+    if not location:
+        raise HTTPException(422, "Add a room or a meeting link")
+    created = []
+    with Session(engine) as db:
+        for week in range(payload.repeat_weeks + 1):
+            slot = CareerSupportSlot(id=str(uuid.uuid4()), staff_id=account.id, service=payload.service, starts_at=first + timedelta(weeks=week), duration_minutes=payload.duration_minutes, mode=payload.mode, location=location, capacity=payload.capacity, status="open")
+            db.add(slot)
+            created.append(slot)
+        db.commit()
+        return [_slot_result(db, slot) for slot in created]
+
+
+@app.delete("/api/v1/admin/career-support/slots/{slot_id}")
+def remove_staff_support_slot(slot_id: str, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    with Session(engine) as db:
+        slot = db.get(CareerSupportSlot, slot_id)
+        if not slot or slot.status != "open":
+            raise HTTPException(404, "Time slot not found")
+        slot.status = "removed"
+        moved = 0
+        for booking in db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.slot_id == slot_id, CareerSupportBooking.status.in_(career_support.SLOT_HOLDING_STATUSES))).all():
+            booking.status, booking.slot_id, booking.scheduled_at = "queued", None, None
+            booking.data = {**(booking.data or {}), "awaiting": "staff"}
+            booking.history = [*(booking.history or []), career_support.history_entry("queued", account.name, "The Career Centre removed this time slot, so the request is back in the queue")]
+            moved += 1
+        db.commit()
+        return {"removed": slot_id, "requestsMovedToQueue": moved}
+
+
+@app.get("/api/v1/admin/career-support/bookings")
+def list_staff_support_bookings(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        rows = db.scalars(select(CareerSupportBooking).where(CareerSupportBooking.provider == "staff").order_by(CareerSupportBooking.created_at.desc()).limit(500)).all()
+        return [_booking_result(db, row, "staff") for row in rows]
+
+
+@app.post("/api/v1/admin/career-support/bookings/{booking_id}/actions")
+def act_on_staff_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("admin")), background_tasks: BackgroundTasks = None) -> dict[str, Any]:  # type: ignore[assignment]
+    return _act_on_booking(booking_id, payload, account, staff_route=True, background_tasks=background_tasks)
+
+
 @app.get("/api/v1/opportunities")
 def list_opportunities(status: str = "Approved", account: Account = Depends(current_account)) -> list[dict[str, Any]]:
     if status != "Approved" and account.role != "admin":
@@ -2868,6 +3376,7 @@ LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai")
 LEARNING_CATEGORIES = ("videos", "news", "events", "guides", "skills")
 LEARNING_EVENT_TYPES = ("apu_in_person", "city_in_person", "online_live", "online_self_paced")
 LEARNING_APU_VENUE_TYPES = ("auditorium", "classroom", "computer_lab", "other")
+LEARNING_FOCUSES = ("", "cv", "interview", "skills")
 
 
 def _clean_learning_resource(resource: dict[str, Any]) -> dict[str, Any]:
@@ -2916,7 +3425,14 @@ def _clean_learning_resource(resource: dict[str, Any]) -> dict[str, Any]:
         "organizer": str(resource.get("organizer") or "").strip()[:200],
         "registrationUrl": str(resource.get("registrationUrl") or "").strip()[:2048],
         "evergreen": bool(resource.get("evergreen", False)),
+        "focus": str(resource.get("focus") or "").strip(),
     }
+    if cleaned["focus"] not in LEARNING_FOCUSES:
+        raise HTTPException(422, "Choose CV, interview, or skills as the guide focus")
+    if category not in {"guides", "skills"}:
+        cleaned["focus"] = ""
+    elif category == "skills":
+        cleaned["focus"] = "skills"
     for key in ("sourceUrl", "onlineUrl", "registrationUrl"):
         value = cleaned[key]
         if value and urlparse(value).scheme not in {"http", "https"}:
@@ -3312,6 +3828,59 @@ def discover_news_learning_resources(
     }
 
 
+def _run_learning_discovery(kind: str, payload: "NewsResourceSearchPayload", account: Account) -> dict[str, Any]:
+    if payload.programme not in LEARNING_PROGRAMMES:
+        raise HTTPException(422, "Choose one of the supported programmes")
+    if payload.location not in LEARNING_LOCATIONS:
+        raise HTTPException(422, "Choose one of the supported locations")
+    started = datetime.now(timezone.utc)
+    discover = learning_discovery.discover_events if kind == "events" else learning_discovery.discover_guides
+    found = discover(
+        web_search_discovery.ExaProvider(),
+        web_search_discovery._gemini_json,
+        programme=payload.programme,
+        location=payload.location,
+        topic=payload.topic,
+        now=started,
+    )
+    run_id = f"learn-{kind}-{uuid.uuid4().hex[:24]}"
+    with Session(engine) as db:
+        db.add(LearningResourceDiscoveryRun(
+            id=run_id, actor_id=account.id, programme=payload.programme, location=payload.location,
+            topic=re.sub(r"\s+", " ", payload.topic).strip(),
+            queries=[{**item, "kind": kind} for item in found["queries"]],
+            category_attempts=found["attempts"], raw_results=found["rawResults"],
+            filtered_out=found["filteredOut"], results=found["results"], errors=found["errors"],
+            started_at=started.replace(tzinfo=None), completed_at=datetime.utcnow(),
+        ))
+        db.commit()
+    return {
+        "runId": run_id, "provider": "Exa", "programme": payload.programme, "location": payload.location,
+        "searchesUsed": len(found["queries"]), "results": found["results"],
+        "filteredCount": len(found["filteredOut"]),
+        "errors": found["errors"],
+        "error": found["errors"][0] if found["errors"] and not found["results"] else None,
+    }
+
+
+@app.post("/api/v1/admin/learning-resources/discover/events")
+def discover_event_learning_resources(
+    payload: NewsResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Find upcoming city events, online live sessions, and self-paced courses for staff review."""
+    return _run_learning_discovery("events", payload, account)
+
+
+@app.post("/api/v1/admin/learning-resources/discover/guides")
+def discover_guide_learning_resources(
+    payload: NewsResourceSearchPayload,
+    account: Account = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Find CV, interview, and in-demand-skills guidance for staff review."""
+    return _run_learning_discovery("guides", payload, account)
+
+
 @app.get("/api/v1/admin/learning-resources/discovery-runs")
 def recent_learning_resource_discovery_runs(
     limit: int = Query(default=2, ge=1, le=20),
@@ -3439,9 +4008,11 @@ def student_learning_resources(account: Account = Depends(require_role("student"
             .where(LearningResource.status == "Published")
             .order_by(LearningResource.updated_at.desc())
         ).all()
+        # Dated events drop off the student feed after their last day; staff still see them.
         return [
             {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), **item.data}
             for item in items
+            if not learning_discovery.event_has_ended(item.data)
         ]
 
 
@@ -3459,4 +4030,134 @@ def admin_dashboard_stats(account: Account = Depends(require_role("admin"))) -> 
             "students": int(student_count),
             "employers": int(employer_count),
             "vacancies": int(vacancies),
+        }
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.replace(microsecond=0).isoformat() + "Z" if value else None
+
+
+@app.get("/api/v1/admin/dashboard/overview")
+def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    """Everything the Career Centre dashboard counts, filters and searches.
+
+    The browser applies the date, location, programme, source and category
+    filters, so one request feeds every number on the page. Read only.
+    """
+    with Session(engine) as db:
+        accounts = {item.id: item for item in db.scalars(select(Account)).all()}
+        students = db.scalars(select(Student)).all()
+        opportunity_rows = db.scalars(select(OpportunityRecord)).all()
+        opportunities = {item.id: item for item in opportunity_rows}
+        strong = db.scalars(select(Match).where(Match.score >= dashboard.STRONG_MATCH_SCORE)).all()
+        applications = db.scalars(select(StudentApplication)).all()
+        bookings = db.scalars(select(CareerSupportBooking)).all()
+        resources = db.scalars(select(LearningResource)).all()
+
+        matches_by_student: dict[str, list[dict[str, Any]]] = {}
+        for match in strong:
+            opportunity = opportunities.get(match.opportunity_id)
+            if not opportunity or opportunity.status != "Approved":
+                continue
+            matches_by_student.setdefault(match.student_id, []).append({
+                "opportunityId": opportunity.id,
+                "title": str(opportunity.data.get("title") or ""),
+                "company": str(opportunity.data.get("company") or ""),
+                "score": match.score,
+                "response": match.response,
+            })
+        applications_by_student: dict[str, int] = {}
+        for application in applications:
+            applications_by_student[application.student_id] = applications_by_student.get(application.student_id, 0) + 1
+
+        booking_rows = []
+        for booking in bookings:
+            booking_rows.append({
+                "id": booking.id,
+                "kind": booking.kind,
+                "provider": booking.provider,
+                "status": booking.status,
+                "stage": dashboard.booking_stage(booking.status),
+                "studentId": booking.requester_id,
+                "recipientId": booking.recipient_id,
+                "scheduledAt": _iso(booking.scheduled_at),
+                "createdAt": _iso(booking.created_at),
+                "interviewType": str((booking.data or {}).get("details", {}).get("interviewType") or ""),
+            })
+
+        student_rows = []
+        for student in students:
+            owner = accounts.get(student.id)
+            if owner and owner.role != "student":
+                continue
+            profile = student.data or {}
+            programme_id = str(profile.get("programmeId") or "") or infer_programme_id(str(profile.get("degree") or ""), str(profile.get("major") or "")) or ""
+            matches = sorted(matches_by_student.get(student.id, []), key=lambda item: -item["score"])
+            student_rows.append({
+                "id": student.id,
+                "name": owner.name if owner else str(profile.get("name") or "Student"),
+                "email": owner.email if owner else str(profile.get("email") or ""),
+                "programme": str(profile.get("degree") or ""),
+                "programmeId": programme_id,
+                "major": str(profile.get("major") or ""),
+                "yearOfStudy": str(profile.get("yearOfStudy") or ""),
+                "homeCountry": dashboard.home_country(profile),
+                "preferredLocations": [str(item) for item in (profile.get("preferredLocations") or [])][:6],
+                "skills": [str(item) for item in (profile.get("skills") or [])][:12],
+                "hasCv": bool(student.cv_file_name or profile.get("cvFileName")),
+                "openToMatches": profile.get("openToMatches") is not False,
+                "createdAt": _iso(owner.created_at if owner else student.updated_at),
+                "matches": matches[:20],
+                "matchCount": len(matches),
+                "applicationCount": applications_by_student.get(student.id, 0),
+            })
+
+        employer_rows = [
+            {
+                "id": item.id,
+                "name": str((item.employer_profile or {}).get("companyName") or item.name),
+                "status": item.approval_status,
+                "location": dashboard.location_label((item.employer_profile or {}).get("location")),
+                "createdAt": _iso(item.created_at),
+            }
+            for item in accounts.values() if item.role == "employer"
+        ]
+
+        opportunity_rows_out = [
+            {
+                "id": item.id,
+                "title": str(item.data.get("title") or ""),
+                "company": str(item.data.get("company") or ""),
+                "status": item.status,
+                "source": dashboard.opportunity_source(item.data),
+                "location": dashboard.location_label(item.data.get("location")),
+                "programmes": [str(value) for value in (item.data.get("eligibleMajors") or [])][:8],
+                "createdAt": _iso(item.created_at),
+            }
+            for item in opportunity_rows
+        ]
+
+        resource_rows = [
+            {
+                "id": item.id,
+                "title": str(item.data.get("title") or ""),
+                "category": str(item.data.get("category") or ""),
+                "group": dashboard.resource_group(item.data.get("category")),
+                "status": item.status,
+                "locations": [str(value) for value in (item.data.get("locations") or [])],
+                "programmes": [str(value) for value in (item.data.get("programmes") or [])],
+                "createdAt": _iso(item.created_at),
+            }
+            for item in resources
+        ]
+
+        return {
+            "generatedAt": _iso(datetime.utcnow()),
+            "programmes": [{"id": item["id"], "name": item["name"]} for item in PROGRAMMES],
+            "students": student_rows,
+            "employers": employer_rows,
+            "opportunities": opportunity_rows_out,
+            "resources": resource_rows,
+            "bookings": booking_rows,
+            "hasSampleData": any(item.is_demo for rows in (accounts.values(), students, opportunity_rows, bookings, resources) for item in rows),
         }

@@ -120,6 +120,7 @@ export interface StudentProfile {
   skills: string[];
   careerInterests: string[];
   languages?: string[];
+  homeCountry?: string;
   preferredIndustries: string[];
   preferredLocations: string[];
   internshipAvailability: string;
