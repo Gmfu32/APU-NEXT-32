@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ClipboardList, Clock, ListOrdered, MapPin, Trash2, Users, Video } from 'lucide-react';
+import { CalendarDays, CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock, ListOrdered, MapPin, Trash2, Users, Video } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Button, Card, StatePanel, TextField } from '../../components/common/ui';
 import { BookingCard } from '../../components/careerSupport/BookingCard';
-import { EmptyState, Segmented, SelectField } from '../../components/careerSupport/SupportUi';
+import { Avatar, EmptyState, Segmented, SelectField } from '../../components/careerSupport/SupportUi';
 import {
   BookingActionPayload,
   NewSlotPayload,
+  SERVICE_LABEL,
   SLOT_SERVICE_LABEL,
   SlotService,
   SupportBooking,
   SupportSlot,
   TIME_OPTIONS,
   careerSupportApi,
+  formatDay,
   formatTime,
   localDayKey,
   toIsoFromLocal,
@@ -25,7 +27,7 @@ type QueueView = 'action' | 'queued' | 'upcoming' | 'past' | 'all';
 const QUEUE_VIEWS = [
   { value: 'action', label: 'Needs action' },
   { value: 'queued', label: 'Waiting in queue' },
-  { value: 'upcoming', label: 'Confirmed sessions' },
+  { value: 'upcoming', label: 'Upcoming sessions' },
   { value: 'past', label: 'Done, declined or cancelled' },
   { value: 'all', label: 'Everything' },
 ];
@@ -62,15 +64,80 @@ const defaultSlotForm = (): Omit<NewSlotPayload, 'startsAt'> & { day: string; ti
   repeatWeeks: 0,
 });
 
-const Stat: React.FC<{ icon: React.ReactNode; label: string; value: number; tone: string }> = ({ icon, label, tone, value }) => (
-  <Card className="flex items-center gap-3 p-4">
-    <span className={`grid h-10 w-10 place-items-center rounded-xl ${tone}`}>{icon}</span>
-    <div>
-      <p className="text-2xl font-bold leading-none text-slate-900">{value}</p>
-      <p className="mt-1 text-xs font-medium text-slate-500">{label}</p>
-    </div>
-  </Card>
+const Stat: React.FC<{ icon: React.ReactNode; label: string; detail?: string; value: number; tone: string; active: boolean; onClick: () => void }> = ({ active, detail, icon, label, onClick, tone, value }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    aria-pressed={active}
+    className={`ui-card flex items-center gap-3 p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md ${active ? 'ring-2 ring-blue-600' : ''}`}
+  >
+    <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${tone}`}>{icon}</span>
+    <span className="min-w-0 flex-1">
+      <span className="block text-2xl font-bold leading-none text-slate-900">{value}</span>
+      <span className="mt-1 block text-xs font-medium text-slate-500">{label}</span>
+      {detail && <span className="mt-0.5 block text-[11px] text-slate-400">{detail}</span>}
+    </span>
+    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
+  </button>
 );
+
+const sessionStatus = (booking: SupportBooking) => booking.status === 'accepted'
+  ? { label: 'Confirmed', className: 'bg-emerald-50 text-emerald-700' }
+  : { label: 'Waiting for student to accept new time', className: 'bg-amber-50 text-amber-700' };
+
+/** Upcoming sessions as a scannable list. A row opens the full request with its actions. */
+const SessionList: React.FC<{ bookings: SupportBooking[]; slots: SupportSlot[]; onAct: (booking: SupportBooking, payload: BookingActionPayload) => Promise<void> }> = ({ bookings, onAct, slots }) => {
+  const [openId, setOpenId] = useState('');
+  const sorted = [...bookings].sort((a, b) => String(a.scheduledAt).localeCompare(String(b.scheduledAt)));
+  return (
+    <Card className="overflow-hidden">
+      <div className="hidden grid-cols-[110px_1.4fr_1fr_1.3fr_1.2fr] gap-3 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-400 md:grid">
+        <span>When</span><span>Student</span><span>Service</span><span>Place</span><span>Status</span>
+      </div>
+      <ul className="divide-y divide-slate-100">
+        {sorted.map((booking) => {
+          const status = sessionStatus(booking);
+          const open = openId === booking.id;
+          return (
+            <li key={booking.id}>
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpenId(open ? '' : booking.id)}
+                className={`grid w-full gap-2 px-4 py-3 text-left text-sm transition md:grid-cols-[110px_1.4fr_1fr_1.3fr_1.2fr] md:items-center md:gap-3 ${open ? 'bg-blue-50/50' : 'hover:bg-slate-50'}`}
+              >
+                <span>
+                  <span className="block font-bold text-slate-900">{booking.scheduledAt ? formatDay(booking.scheduledAt) : 'No time yet'}</span>
+                  {booking.scheduledAt && <span className="block text-xs text-slate-500">{formatTime(booking.scheduledAt)} · {booking.durationMinutes} min</span>}
+                </span>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Avatar person={booking.requester} size="sm" />
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold text-slate-900">{booking.requester.name}</span>
+                    <span className="block truncate text-xs text-slate-500">{booking.requester.programme || booking.requester.email}</span>
+                  </span>
+                </span>
+                <span className="text-slate-700">
+                  {SERVICE_LABEL[booking.kind]}
+                  {booking.details.interviewType && <span className="block text-xs text-slate-500">{booking.details.interviewType}</span>}
+                </span>
+                <span className="flex min-w-0 items-center gap-1.5 text-slate-600">
+                  {booking.mode === 'Online' ? <Video className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" /> : <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />}
+                  <span className="truncate">{booking.location || booking.mode || 'To be set'}</span>
+                </span>
+                <span className="flex items-center justify-between gap-2">
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${status.className}`}>{status.label}</span>
+                  <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+                </span>
+              </button>
+              {open && <div className="bg-slate-50/60 px-4 pb-4"><BookingCard booking={booking} slots={slots} onAct={(payload) => onAct(booking, payload)} /></div>}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+};
 
 export const CareerSupportAdminPage: React.FC = () => {
   const { showToast } = useApp();
@@ -149,7 +216,10 @@ export const CareerSupportAdminPage: React.FC = () => {
   if (!bookings) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="loading" title="Loading Career Support" description="Fetching the booking queue and your time slots." /></div>;
 
   const needsAction = bookings.filter((item) => matchesView(item, 'action')).length;
-  const upcoming = bookings.filter((item) => item.status === 'accepted').length;
+  const upcomingRows = bookings.filter((item) => matchesView(item, 'upcoming'));
+  const confirmedCount = upcomingRows.filter((item) => item.status === 'accepted').length;
+  const waitingOnStudent = upcomingRows.length - confirmedCount;
+  const showQueue = (next: QueueView) => { setTab('queue'); setView(next); setService('all'); };
   const openPlaces = slots.filter((slot) => new Date(slot.startsAt).getTime() > Date.now()).reduce((sum, slot) => sum + slot.remaining, 0);
   const todayKey = localDayKey(new Date().toISOString());
 
@@ -165,9 +235,17 @@ export const CareerSupportAdminPage: React.FC = () => {
       </header>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat icon={<ListOrdered className="h-5 w-5" />} label="Need your action" value={needsAction} tone="bg-amber-50 text-amber-600" />
-        <Stat icon={<CalendarDays className="h-5 w-5" />} label="Confirmed sessions" value={upcoming} tone="bg-emerald-50 text-emerald-600" />
-        <Stat icon={<Users className="h-5 w-5" />} label="Open places in your slots" value={openPlaces} tone="bg-blue-50 text-blue-600" />
+        <Stat icon={<ListOrdered className="h-5 w-5" />} label="Need your action" value={needsAction} tone="bg-amber-50 text-amber-600" active={tab === 'queue' && view === 'action'} onClick={() => showQueue('action')} />
+        <Stat
+          icon={<CalendarDays className="h-5 w-5" />}
+          label="Upcoming sessions"
+          detail={`${confirmedCount} confirmed${waitingOnStudent ? ` · ${waitingOnStudent} waiting for the student` : ''}`}
+          value={upcomingRows.length}
+          tone="bg-emerald-50 text-emerald-600"
+          active={tab === 'queue' && view === 'upcoming'}
+          onClick={() => showQueue('upcoming')}
+        />
+        <Stat icon={<Users className="h-5 w-5" />} label="Open places in your slots" value={openPlaces} tone="bg-blue-50 text-blue-600" active={tab === 'schedule'} onClick={() => setTab('schedule')} />
       </div>
 
       {tab === 'queue' && (
@@ -176,7 +254,9 @@ export const CareerSupportAdminPage: React.FC = () => {
             <SelectField label="Show" value={view} onChange={(value) => setView(value as QueueView)} options={QUEUE_VIEWS} className="w-60" />
             <SelectField label="Service" value={service} onChange={(value) => setService(value as typeof service)} options={[{ value: 'all', label: 'All services' }, { value: 'cv_review', label: 'CV reviews' }, { value: 'mock_interview', label: 'Mock interviews' }]} className="w-52" />
           </div>
-          {filtered.map((booking) => <BookingCard key={booking.id} booking={booking} slots={slots} onAct={(payload) => act(booking, payload)} />)}
+          {view === 'upcoming' && filtered.length > 0
+            ? <SessionList bookings={filtered} slots={slots} onAct={act} />
+            : filtered.map((booking) => <BookingCard key={booking.id} booking={booking} slots={slots} onAct={(payload) => act(booking, payload)} />)}
           {filtered.length === 0 && (
             <EmptyState
               icon={<ClipboardList className="h-6 w-6" aria-hidden="true" />}
