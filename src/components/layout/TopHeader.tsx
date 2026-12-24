@@ -254,14 +254,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ assistantOpen, onToggleAss
             aria-label={`Go to ${role === 'admin' ? 'Career Centre' : role === 'employer' ? 'Employer' : 'Student'} dashboard`}
             className="portal-navigation__brand flex min-w-0 shrink-0 items-center gap-2 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:gap-2.5"
           >
-            <img
-              src="/assets/aistudio/Apu_Logo_9c651e3c.jpg"
-              alt=""
-              className="portal-navigation__logo h-9 w-9 shrink-0 rounded-full bg-[#0D1526] object-cover"
-            />
-            <span className="min-w-0">
-              <span className="portal-navigation__brand-name block whitespace-nowrap text-sm font-extrabold leading-tight tracking-wide text-[#0D1526] sm:text-base">APU NEXT</span>
-              <span className="mt-0.5 hidden whitespace-nowrap text-[10px] font-medium leading-tight text-slate-500 sm:block">Your Career. Our Support.</span>
+            <span className="flex shrink-0 flex-col items-center">
+              <img
+                src="/assets/brand/apu-globe-nav@2x.png"
+                srcSet="/assets/brand/apu-globe-nav@1x.png 1x, /assets/brand/apu-globe-nav@2x.png 2x, /assets/brand/apu-globe-nav@3x.png 3x"
+                alt=""
+                width={49}
+                height={40}
+                className="portal-navigation__logo h-10 w-auto object-contain"
+              />
+              <span className="portal-navigation__brand-name mt-0.5 block whitespace-nowrap text-[11px] font-extrabold leading-none tracking-[.18em] text-amber-700">APU NEXT</span>
             </span>
           </button>
 

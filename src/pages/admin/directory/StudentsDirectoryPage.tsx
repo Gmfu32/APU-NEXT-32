@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { DemoTag } from '../../../components/common/DemoTag';
 import { Search } from 'lucide-react';
 import { apiRequest } from '../../../services/apiClient';
+import { DASHBOARD_OVERVIEW_KEY, getCachedPageData, setCachedPageData } from '../../../services/pageDataCache';
 import { Button, StatePanel } from '../../../components/common/ui';
 import { DashboardOverview, shortProgramme } from '../dashboard/model';
 import { StudentPanel } from '../dashboard/StudentPanel';
@@ -10,16 +11,18 @@ const plural = (count: number, word: string) => `${count} ${count === 1 ? word :
 
 /** Every student in one list, filtered as you type. A row opens the student's summary. */
 export const StudentsDirectoryPage: React.FC<{ onOpenStudent: (id: string) => void }> = ({ onOpenStudent }) => {
-  const [data, setData] = useState<DashboardOverview | null>(null);
+  // Shares the dashboard's last overview, so the list shows at once and refreshes behind it.
+  const [data, setData] = useState<DashboardOverview | null>(() => getCachedPageData<{ overview: DashboardOverview }>(DASHBOARD_OVERVIEW_KEY)?.overview ?? null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedPageData(DASHBOARD_OVERVIEW_KEY));
   const [query, setQuery] = useState('');
   const [openStudentId, setOpenStudentId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!getCachedPageData(DASHBOARD_OVERVIEW_KEY)) setLoading(true);
     try {
       const { data: overview } = await apiRequest<DashboardOverview>('/admin/dashboard/overview');
+      setCachedPageData(DASHBOARD_OVERVIEW_KEY, { overview, at: new Date() });
       setData(overview);
       setError('');
     } catch (reason) {

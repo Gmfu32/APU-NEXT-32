@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Download, RefreshCw } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { apiRequest } from '../../../services/apiClient';
+import { DASHBOARD_OVERVIEW_KEY, getCachedPageData, setCachedPageData } from '../../../services/pageDataCache';
 import { Button, StatePanel } from '../../../components/common/ui';
 import {
   DashboardFilters, DashboardOverview, EMPTY_FILTERS, NO_COUNTRY, RESOURCE_GROUPS, SOURCES,
@@ -45,11 +46,13 @@ const Legend: React.FC<{ items: Array<{ label: string; colour: string }> }> = ({
 
 export const CareerCentreDashboard: React.FC = () => {
   const { navigate, showToast } = useApp();
-  const [data, setData] = useState<DashboardOverview | null>(null);
+  // Show the last loaded overview at once when coming back, then refresh it behind the page.
+  const cached = getCachedPageData<{ overview: DashboardOverview; at: Date }>(DASHBOARD_OVERVIEW_KEY);
+  const [data, setData] = useState<DashboardOverview | null>(cached?.overview ?? null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cached);
   const [refreshing, setRefreshing] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(cached?.at ?? null);
   const [, setClock] = useState(0);
   const [filters, setFilters] = useState<DashboardFilters>(EMPTY_FILTERS);
   const [exporting, setExporting] = useState(false);
@@ -59,9 +62,11 @@ export const CareerCentreDashboard: React.FC = () => {
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
       const { data: overview } = await apiRequest<DashboardOverview>('/admin/dashboard/overview');
+      const at = new Date();
+      setCachedPageData(DASHBOARD_OVERVIEW_KEY, { overview, at });
       setData(overview);
       setError('');
-      setUpdatedAt(new Date());
+      setUpdatedAt(at);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : 'The dashboard could not load';
       if (quiet) showToast(`Could not refresh the dashboard: ${message}`); else setError(message);
@@ -71,7 +76,7 @@ export const CareerCentreDashboard: React.FC = () => {
     }
   }, [showToast]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(Boolean(getCachedPageData(DASHBOARD_OVERVIEW_KEY))); }, [load]);
   useEffect(() => {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(true); }, REFRESH_MS);
     const tick = window.setInterval(() => setClock((value) => value + 1), 20_000);

@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlparse
 from urllib import request as urllib_request
 from email.message import EmailMessage
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -596,6 +597,46 @@ def account_result(account: Account) -> dict[str, Any]:
     return {"token": issue_token(account), "user": {"id": account.id, "name": account.name, "email": account.email, "role": account.role, "subtitle": {"student": "Student", "admin": "Career Centre", "employer": "Employer"}[account.role], "initials": "".join(part[0] for part in account.name.split()[:2]).upper(), "verifiedEmail": False}, "approvalStatus": account.approval_status}
 
 
+MATCH_SKILL_ALIASES = {
+    "javascript": ["javascript", "js", "ecmascript"], "react": ["react", "reactjs", "react.js"],
+    "python": ["python", "py"], "node.js": ["node.js", "nodejs", "node js"],
+    "sql": ["sql", "mysql", "postgresql", "postgres", "sqlite"],
+    "power bi": ["power bi", "powerbi", "microsoft power bi"], "excel": ["excel", "ms excel", "microsoft excel", "spreadsheet"],
+    "machine learning": ["machine learning", "ml", "scikit-learn", "scikit learn", "sklearn"],
+    "data analysis": ["data analysis", "data analytics", "analytics", "data analyst"],
+    "communication": ["communication", "presentation", "public speaking"],
+    "ui ux": ["ui ux", "ui/ux", "user experience", "user interface"],
+}
+_NON_WORD = re.compile(r"[^a-z0-9+#./\s-]")
+_JOINERS = re.compile(r"[./-]+")
+_SPACES = re.compile(r"\s+")
+
+
+@lru_cache(maxsize=65536)
+def _norm_text(text: str) -> str:
+    # Same steps as normalize() in src/services/matching.ts, accents included.
+    text = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
+    text = _NON_WORD.sub(" ", text)
+    text = _JOINERS.sub(" ", text)
+    return _SPACES.sub(" ", text).strip()
+
+
+def norm(value: Any) -> str:
+    return _norm_text(str(value))
+
+
+# The first alias key whose normalised aliases include a given text, as canonical() checked in order.
+_ALIAS_KEY_BY_TEXT: dict[str, str] = {}
+for _key, _values in MATCH_SKILL_ALIASES.items():
+    for _alias in _values:
+        _ALIAS_KEY_BY_TEXT.setdefault(norm(_alias), _key)
+
+
+def canonical(value: Any) -> str:
+    text = norm(value)
+    return _ALIAS_KEY_BY_TEXT.get(text, text)
+
+
 def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] | None:
     if opp.get("approvalStatus") not in (None, "Approved") or profile.get("openToMatches") is False:
         return None
@@ -604,29 +645,6 @@ def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] 
             return None
     except ValueError:
         pass
-
-    aliases = {
-        "javascript": ["javascript", "js", "ecmascript"], "react": ["react", "reactjs", "react.js"],
-        "python": ["python", "py"], "node.js": ["node.js", "nodejs", "node js"],
-        "sql": ["sql", "mysql", "postgresql", "postgres", "sqlite"],
-        "power bi": ["power bi", "powerbi", "microsoft power bi"], "excel": ["excel", "ms excel", "microsoft excel", "spreadsheet"],
-        "machine learning": ["machine learning", "ml", "scikit-learn", "scikit learn", "sklearn"],
-        "data analysis": ["data analysis", "data analytics", "analytics", "data analyst"],
-        "communication": ["communication", "presentation", "public speaking"],
-        "ui ux": ["ui ux", "ui/ux", "user experience", "user interface"],
-    }
-    def norm(value: Any) -> str:
-        # Same steps as normalize() in src/services/matching.ts, accents included.
-        text = "".join(char for char in unicodedata.normalize("NFKD", str(value).lower()) if not unicodedata.combining(char))
-        text = re.sub(r"[^a-z0-9+#./\s-]", " ", text)
-        text = re.sub(r"[./-]+", " ", text)
-        return re.sub(r"\s+", " ", text).strip()
-    def canonical(value: Any) -> str:
-        text = norm(value)
-        for key, values in aliases.items():
-            if text in [norm(alias) for alias in values]:
-                return key
-        return text
 
     student_text = " ".join([
         str(profile.get("bio", "")), *map(str, profile.get("skills", [])), *map(str, profile.get("careerInterests", [])),
@@ -753,13 +771,30 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     return status
 
 
-def recompute(db: Session, student_id: str) -> None:
+NO_MATCH_COMPONENTS = {"skills": 0, "programme": 0, "location": 0, "timing": 0}
+
+
+def _set_match(row: "Match", score: int, components: dict[str, Any], reasons: list[str]) -> None:
+    # Only touch a row whose values change, so an unchanged match writes nothing.
+    if row.score != score:
+        row.score = score
+    if row.components != components:
+        row.components = components
+    if row.reasons != reasons:
+        row.reasons = reasons
+
+
+def recompute(db: Session, student_id: str, approved: list["OpportunityRecord"] | None = None, existing_rows: list["Match"] | None = None) -> None:
     student = db.get(Student, student_id)
     if not student:
         return
-    existing = {row.opportunity_id: row for row in db.scalars(select(Match).where(Match.student_id == student_id)).all()}
+    if existing_rows is None:
+        existing_rows = db.scalars(select(Match).where(Match.student_id == student_id)).all()
+    existing = {row.opportunity_id: row for row in existing_rows}
+    if approved is None:
+        approved = db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all()
     approved_ids: set[str] = set()
-    for opp in db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all():
+    for opp in approved:
         approved_ids.add(opp.id)
         result = match_score(student.data, opp.data)
         row = existing.get(opp.id)
@@ -767,12 +802,13 @@ def recompute(db: Session, student_id: str) -> None:
             if row is None:
                 row = Match(id=f"{student_id}:{opp.id}", student_id=student_id, opportunity_id=opp.id, response=None, is_demo=bool(student.is_demo or opp.is_demo))
                 db.add(row)
-            row.score, row.components, row.reasons = result["score"], result["components"], result["reasons"]
+                existing[opp.id] = row
+            _set_match(row, result["score"], result["components"], result["reasons"])
         elif row:
-            row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["No longer meets current matching criteria"]
+            _set_match(row, 0, dict(NO_MATCH_COMPONENTS), ["No longer meets current matching criteria"])
     for opportunity_id, row in existing.items():
         if opportunity_id not in approved_ids:
-            row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["Opportunity is no longer published"]
+            _set_match(row, 0, dict(NO_MATCH_COMPONENTS), ["Opportunity is no longer published"])
 
 
 def refresh_all_matches(db: Session) -> None:
@@ -780,10 +816,16 @@ def refresh_all_matches(db: Session) -> None:
 
     Staff pages count matches from the stored rows; refreshing them first means a
     listing whose deadline passed, or a profile that changed, gives the same count
-    on the staff pages as on the student's own pages.
+    on the staff pages as on the student's own pages. Students, listings and
+    matches are each read once, and only changed rows are written.
     """
-    for student_id in db.scalars(select(Student.id)).all():
-        recompute(db, student_id)
+    students = db.scalars(select(Student)).all()
+    approved = db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all()
+    rows_by_student: dict[str, list[Match]] = {}
+    for row in db.scalars(select(Match)).all():
+        rows_by_student.setdefault(row.student_id, []).append(row)
+    for student in students:
+        recompute(db, student.id, approved, rows_by_student.get(student.id, []))
     db.flush()
 
 
@@ -3207,11 +3249,14 @@ def admin_summary(account: Account = Depends(require_role("admin"))) -> list[dic
     with Session(engine) as db:
         refresh_all_matches(db)
         db.commit()
+        strong_by_opportunity: dict[str, list[Match]] = {}
+        for match in db.scalars(select(Match).where(Match.score >= 80)).all():
+            strong_by_opportunity.setdefault(match.opportunity_id, []).append(match)
         result = []
         for opp in db.scalars(select(OpportunityRecord)).all():
             if opp.status != "Approved":
                 continue
-            matches = db.scalars(select(Match).where(Match.opportunity_id == opp.id, Match.score >= 80)).all()
+            matches = strong_by_opportunity.get(opp.id, [])
             details = []
             for row in matches:
                 student = db.get(Student, row.student_id)

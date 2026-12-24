@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Search } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { apiRequest } from '../../../services/apiClient';
+import { ADMIN_EMPLOYERS_KEY, getCachedPageData, setCachedPageData } from '../../../services/pageDataCache';
 import { Button, StatePanel } from '../../../components/common/ui';
 import { DemoTag } from '../../../components/common/DemoTag';
 import { Opportunity } from '../../../types';
@@ -24,16 +25,18 @@ const plural = (count: number, word: string, many = `${word}s`) => `${count} ${c
  */
 export const CompaniesDirectoryPage: React.FC<{ onOpenCompany: (id: string) => void; onOpenVacancy: (id: string) => void }> = ({ onOpenCompany, onOpenVacancy }) => {
   const { showToast } = useApp();
-  const [companies, setCompanies] = useState<CompanyRecord[] | null>(null);
+  // Show the last loaded list at once when coming back, then refresh it behind the page.
+  const [companies, setCompanies] = useState<CompanyRecord[] | null>(() => getCachedPageData<CompanyRecord[]>(ADMIN_EMPLOYERS_KEY));
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedPageData(ADMIN_EMPLOYERS_KEY));
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'All' | CompanyStatus>('All');
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!getCachedPageData(ADMIN_EMPLOYERS_KEY)) setLoading(true);
     try {
       const { data } = await apiRequest<CompanyRecord[]>('/admin/employers');
+      setCachedPageData(ADMIN_EMPLOYERS_KEY, data);
       setCompanies(data);
       setError('');
     } catch (reason) {
@@ -43,6 +46,8 @@ export const CompaniesDirectoryPage: React.FC<{ onOpenCompany: (id: string) => v
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // Keep approvals and rejections made here in the saved copy too.
+  useEffect(() => { if (companies) setCachedPageData(ADMIN_EMPLOYERS_KEY, companies); }, [companies]);
 
   const decideCompany = async (company: CompanyRecord, decision: 'approve' | 'reject') => {
     try {
