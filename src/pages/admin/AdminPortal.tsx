@@ -56,7 +56,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   const [employerRecordsLoading, setEmployerRecordsLoading] = useState(false);
   const [employerRecordsError, setEmployerRecordsError] = useState('');
   const [employerRecordsReloadKey, setEmployerRecordsReloadKey] = useState(0);
-  const [companyFilter, setCompanyFilter] = useState<'All' | EmployerRecord['approvalStatus']>('All');
   const [selectedRecord, setSelectedRecord] = useState<{ kind: 'student' | 'company' | 'vacancy'; id: string } | null>(null);
 
   const staffListings = useMemo(() => opportunities, [opportunities]);
@@ -93,33 +92,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
       .finally(() => { if (mounted) setPendingListingsLoading(false); });
     return () => { mounted = false; };
   }, [page, pendingListingsReloadKey, showToast]);
-
-  useEffect(() => {
-    if (API_CONFIG.useMockData || page !== 'adm-company-approvals') return;
-    let mounted = true;
-    setEmployerRecordsLoading(true);
-    setEmployerRecordsError('');
-    void apiRequest<EmployerRecord[]>('/admin/employers')
-      .then(({ data }) => { if (mounted) setEmployerRecords(data); })
-      .catch((error) => {
-        if (!mounted) return;
-        const message = error instanceof Error ? error.message : 'Company registrations could not be loaded';
-        setEmployerRecordsError(message);
-        showToast(message);
-      })
-      .finally(() => { if (mounted) setEmployerRecordsLoading(false); });
-    return () => { mounted = false; };
-  }, [page, employerRecordsReloadKey, showToast]);
-
-  const decideEmployer = async (employer: EmployerRecord, decision: 'approve' | 'reject') => {
-    try {
-      await apiRequest(`/admin/employers/${employer.id}/decision`, { method: 'PUT', body: JSON.stringify({ decision }) });
-      setEmployerRecords(current => current.map(item => item.id === employer.id ? { ...item, approvalStatus: decision === 'approve' ? 'Approved' : 'Rejected' } : item));
-      showToast(decision === 'approve' ? `${employer.companyName} approved.` : `${employer.companyName} rejected.`);
-    } catch (error) {
-      showToast(`Could not update company approval: ${error instanceof Error ? error.message : 'API error'}`);
-    }
-  };
 
   useEffect(() => {
     if (API_CONFIG.useMockData || page !== 'adm-internship-monitoring') return;
@@ -220,13 +192,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     })));
   };
 
-  if (page === 'adm-company-approvals' && employerRecordsLoading) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="loading" title="Loading company registrations" description="Fetching employer accounts and their submitted listings." /></div>;
-  if (page === 'adm-company-approvals' && employerRecordsError) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="error" title="Company approvals could not load" description={employerRecordsError} action={<Button onClick={() => setEmployerRecordsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
   if (page === 'adm-internship-monitoring' && internshipReportsLoading) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="loading" title="Loading internship submissions" description="Fetching reports and supporting documents for review." /></div>;
   if (page === 'adm-internship-monitoring' && internshipReportsError) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="error" title="Internship submissions could not load" description={internshipReportsError} action={<Button onClick={() => setInternshipReportsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
   if (page === 'adm-career-requests') return <CareerSupportAdminPage />;
   if (page === 'adm-students') return <StudentsDirectoryPage onOpenStudent={id => setSelectedRecord({ kind: 'student', id })} />;
-  if (page === 'adm-companies') return <CompaniesDirectoryPage onOpenCompany={id => setSelectedRecord({ kind: 'company', id })} onOpenVacancy={id => setSelectedRecord({ kind: 'vacancy', id })} />;
+  if (page === 'adm-companies' || page === 'adm-company-approvals') return <CompaniesDirectoryPage onOpenCompany={id => setSelectedRecord({ kind: 'company', id })} onOpenVacancy={id => setSelectedRecord({ kind: 'vacancy', id })} />;
   if (page === 'adm-learning-resources') return <LearningResourcesPage />;
   if (page === 'adm-opportunities-discovery' || page === 'adm-careerjet-discovery') return <OpportunitiesDiscoveryPage />;
 
@@ -242,12 +212,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
     </section>
     <CareerCentreDashboard />
   </div>;
-
-  if (page === 'adm-company-approvals') return <section className="mx-auto max-w-5xl space-y-5">
-    <div className="rounded-2xl bg-gradient-to-br from-[#0D1526] via-[#152c60] to-blue-700 p-6 text-white shadow-sm sm:p-8"><p className="text-xs font-semibold uppercase tracking-wide text-blue-200">Company approvals</p><h1 className="mt-2 text-2xl font-bold">Company &amp; listing review</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-blue-100">Review company access first, then track every internship listing submitted by each company.</p></div>
-    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">Level 1 · Company access</p><h2 className="mt-1 text-xl font-bold text-slate-900">Company registrations</h2><p className="mt-1 text-sm text-slate-600">Approving a company allows it to sign in; each listing still requires a separate decision.</p></div><div className="flex flex-wrap gap-2">{(['All', 'Pending', 'Approved', 'Rejected'] as const).map(status => <button key={status} type="button" onClick={() => setCompanyFilter(status)} className={`rounded-full px-3 py-1.5 text-xs font-bold ${companyFilter === status ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{status} {status === 'All' ? employerRecords.length : employerRecords.filter(item => item.approvalStatus === status).length}</button>)}</div></div><div className="mt-4 space-y-3">{employerRecords.filter(item => companyFilter === 'All' || item.approvalStatus === companyFilter).map(employer => <article key={employer.id} className="rounded-xl border border-slate-200 p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => setSelectedRecord({ kind: 'company', id: employer.id })} className="font-bold text-slate-900 hover:text-blue-700 hover:underline">{employer.companyName}</button><DemoTag show={employer.isDemo} /><span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${employer.approvalStatus === 'Approved' ? 'bg-emerald-50 text-emerald-700' : employer.approvalStatus === 'Rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{employer.approvalStatus}</span></div><p className="mt-1 text-sm text-slate-600">{employer.email} · {employer.profile.location || 'Kuala Lumpur'} · Registered {new Date(employer.createdAt).toLocaleDateString()}</p><p className="mt-2 text-sm text-slate-700">{employer.profile.description || 'No company description provided.'}</p>{employer.profile.website && <a href={employer.profile.website} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline">{employer.profile.website}<ExternalLink size={13} /></a>}</div>{employer.approvalStatus === 'Pending' && <div className="flex shrink-0 gap-2"><button type="button" onClick={() => void decideEmployer(employer, 'reject')} className="rounded-lg border border-red-200 px-3 py-2 text-xs font-bold text-red-700">Reject</button><button type="button" onClick={() => void decideEmployer(employer, 'approve')} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white">Approve</button></div>}</div></article>)}{employerRecords.filter(item => companyFilter === 'All' || item.approvalStatus === companyFilter).length === 0 && <p className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">{employerRecords.length === 0 ? 'No company accounts registered yet.' : `No ${companyFilter.toLowerCase()} companies.`}</p>}</div></section>
-    <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div><h2 className="text-lg font-bold text-slate-900">Listings by company</h2><p className="mt-1 text-sm text-slate-600">Every company's listings, with approve and reject for pending ones, are on the Companies page.</p></div><button type="button" onClick={() => navigate('adm-companies')} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Open Companies</button></section>
-  </section>;
 
   if (page === 'adm-career-fair') return <section className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
     <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Career Fair Management</p>
