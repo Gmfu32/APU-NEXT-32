@@ -7,6 +7,7 @@ import { API_CONFIG, apiRequest } from '../../services/apiClient';
 import { AdminRecordDetail } from './AdminRecordDetail';
 import { OpportunitiesDiscoveryPage } from './OpportunitiesDiscoveryPage';
 import { LearningResourcesPage } from './LearningResourcesPage';
+import { CareerSupportAdminPage } from './CareerSupportAdminPage';
 import { Button, StatePanel } from '../../components/common/ui';
 
 interface AdminPortalProps {
@@ -252,7 +253,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ page }) => {
   if (page === 'adm-company-approvals' && employerRecordsError) return <div className="mx-auto max-w-5xl py-8"><StatePanel kind="error" title="Company approvals could not load" description={employerRecordsError} action={<Button onClick={() => setEmployerRecordsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
   if (page === 'adm-internship-monitoring' && internshipReportsLoading) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="loading" title="Loading internship submissions" description="Fetching reports and supporting documents for review." /></div>;
   if (page === 'adm-internship-monitoring' && internshipReportsError) return <div className="mx-auto max-w-6xl py-8"><StatePanel kind="error" title="Internship submissions could not load" description={internshipReportsError} action={<Button onClick={() => setInternshipReportsReloadKey(key => key + 1)}>Try again</Button>} /></div>;
-  if (page === 'adm-career-requests') return <div aria-label="Career Centre requests" />;
+  if (page === 'adm-career-requests') return <CareerSupportAdminPage />;
   if (page === 'adm-learning-resources') return <LearningResourcesPage />;
   if (page === 'adm-opportunities-discovery' || page === 'adm-careerjet-discovery') return <OpportunitiesDiscoveryPage />;
 
