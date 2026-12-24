@@ -83,7 +83,7 @@ export const AuthPortal: React.FC = () => {
                 className="h-16 w-auto shrink-0 object-contain sm:h-20"
               />
               <span className="min-w-0">
-                <span className="block text-lg font-extrabold leading-tight tracking-wide text-[#F6D810]">APU NEXT</span>
+                <span className="block text-lg font-extrabold leading-tight tracking-wide text-amber-500">APU NEXT</span>
                 <span className="mt-0.5 block text-[10px] font-medium tracking-wide text-blue-100 sm:text-xs">
                   Student Career Platform
                 </span>
@@ -217,6 +217,13 @@ export const AuthPortal: React.FC = () => {
 
           <section className="w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
             <div className="mb-6 text-center">
+              <img
+                src="/assets/brand/apu-globe.png"
+                alt=""
+                width={374}
+                height={308}
+                className="mx-auto mb-3 h-14 w-auto object-contain"
+              />
               <p className="mb-2 text-sm font-extrabold tracking-[.18em] text-amber-500">APU NEXT</p>
               <h2 id="portal-heading" className="text-2xl font-bold text-slate-900">
                 {mode === 'login' ? 'Welcome back' : 'Create your account'}
