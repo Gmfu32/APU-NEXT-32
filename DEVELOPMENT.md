@@ -45,7 +45,7 @@ Career Centre staff open time slots on the **Requests** page (Schedule tab): ser
 
 Staff see every staff booking in the **Booking queue** tab and can confirm, offer another time or slot, decline, or mark it done with written feedback. A peer request goes to the other student's **My Requests → Received** tab, where they can accept, decline or propose another time; the sender then accepts the new time or cancels. Each request keeps a timeline (sent, new time proposed, confirmed, done). Removing a slot puts its bookings back in the queue. Slots and bookings live in `career_support_slots` and `career_support_bookings` (migration `0014`; the API also creates the tables on startup). Times are stored in UTC and shown in the browser's time zone. No emails are sent for these yet.
 
-`python scripts/seed_career_support_demo.py` (from `backend`) adds demo slots for the next 8 weekdays and three demo students to search for; add `--student you@example.com` for a demo request in your Received tab, and `--remove` to delete every demo record (their ids start with `demo-`).
+Demo slots, bookings and peer requests come from the demo world described under **Demo world** below.
 
 ## Career Centre dashboard
 
@@ -56,9 +56,24 @@ The Career Centre home page (**Dashboard**) shows live counts from `GET /api/v1/
 - **Students:** search by name, email, student ID or country, then click a student for their programme, strong matches (score 80+), applications, and CV review and mock interview requests.
 - **Download report (PDF):** builds an A4 PDF of the numbers, charts and map with the current filters listed at the top. The student list is left out of the report.
 
-`python scripts/seed_dashboard_demo.py` (from `backend`, after the API has started once) adds made-up students from several countries, companies, listings from each source, learning resources and bookings so the dashboard has something to show. `--remove` deletes them again; their ids start with `demo-dash-`.
+Sample records are flagged with an `is_demo` column (migrations `0015_demo_record_flag` and `0016_demo_flag_more_tables`; on SQLite the API also adds it on startup), so real students, companies and bookings are never mixed up with them. Real records keep `is_demo = false`. While any sample records exist, the Career Centre dashboard shows one small "Sample data" note at the bottom of the page.
 
-Sample records from both seed scripts are flagged with an `is_demo` column (migration `0015_demo_record_flag`; on SQLite the API also adds it on startup), so real students, companies and bookings are never mixed up with them. Real records keep `is_demo = false`. While any sample records exist, the Career Centre dashboard shows one small "Sample data" note at the bottom of the page.
+## Demo world
+
+One command fills all three portals with the same believable sample data, so every page tells one story:
+
+```powershell
+# backend/.env: DEMO_ACCOUNT_PASSWORD=<at least 8 characters>
+python scripts/seed_demo_world.py                       # from backend, after alembic upgrade head
+python scripts/seed_demo_world.py --student you@apu.edu  # also sends a demo peer request to your real student account
+python scripts/seed_demo_world.py --remove              # takes every demo record out again
+```
+
+- **What it adds:** 32 students and 6 companies from Kuala Lumpur, Riyadh, Singapore, Dubai, Doha and Jakarta, across six programmes (Software Engineering, Intelligent Systems, Cloud Computing, Data Analytics, Cyber Security and Accounting & Finance (FinTech)); 23 listings from employers, the Career Centre, CareerJet and Exa in every review state; applications, Career Support slots and bookings in every status, peer mock interviews, internship reports with files, learning resources, community posts and a pending company registration. The logic is in `backend/app/demo_world.py`.
+- **Logins:** every demo student and company is a real account with the one password in `DEMO_ACCOUNT_PASSWORD`. The list of logins is printed and written to `backend/DEMO_ACCOUNTS.md` (not committed). The password is never printed or stored in plain text.
+- **No email:** demo addresses use `demo.apunext.invalid`, which cannot receive mail, and the n8n notify helper and the SMTP fallback skip any demo account. Real accounts keep getting real emails.
+- **Live matching:** matches are worked out by the app's own matching, so a listing published later matches demo students exactly like real ones.
+- **Safe removal:** every record has `is_demo = true` and an id starting `demo-world-`. `--remove` (and every new seed, which replaces the old demo world) deletes only those, plus anything that points at a demo account or listing, such as a real student's match with a demo listing. The older `seed_dashboard_demo.py` and `seed_career_support_demo.py` scripts now run this one.
 
 ## Career Guide requests
 

@@ -40,6 +40,8 @@ export type EmployerPageId =
 
 export type AdminPageId =
   | 'adm-dashboard'
+  | 'adm-students'
+  | 'adm-companies'
   | 'adm-company-approvals'
   | 'adm-opportunity-approvals'
   | 'adm-opportunities-discovery'

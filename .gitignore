@@ -23,3 +23,6 @@ uploads/
 **/.env.*
 !**/.env.example
 .DS_Store
+
+# Demo login list written by backend/scripts/seed_demo_world.py
+backend/DEMO_ACCOUNTS.md

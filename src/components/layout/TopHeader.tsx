@@ -38,6 +38,8 @@ const STUDENT_NAV_ITEMS: PortalNavItem[] = [
 
 const ADMIN_NAV_ITEMS: PortalNavItem[] = [
   { id: 'adm-dashboard' as AdminPageId, label: 'Dashboard', icon: Home },
+  { id: 'adm-students' as AdminPageId, label: 'Students', icon: Users },
+  { id: 'adm-companies' as AdminPageId, label: 'Companies', icon: Building2 },
   { id: 'adm-company-approvals' as AdminPageId, label: 'Company Approvals', icon: ShieldCheck },
   { id: 'adm-opportunities-discovery' as AdminPageId, label: 'Internship Discovery', icon: Globe2 },
   { id: 'adm-opportunity-approvals' as AdminPageId, label: 'Opportunity Matching', icon: CheckCircle2 },

@@ -12,6 +12,7 @@ import smtplib
 import re
 import secrets
 import ssl
+import unicodedata
 import uuid
 from urllib import error as urllib_error
 from urllib.parse import urlencode, urlparse
@@ -156,6 +157,7 @@ class ApprovalEvent(Base):
     action: Mapped[str] = mapped_column(String(30))
     actor: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class WebSearchRun(Base):
@@ -270,6 +272,7 @@ class InternshipReport(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class InternshipReportFile(Base):
@@ -282,6 +285,7 @@ class InternshipReportFile(Base):
     status: Mapped[str] = mapped_column(String(30), default="Draft")
     reviewer_comment: Mapped[str] = mapped_column(Text, default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class CommunityPost(Base):
@@ -293,6 +297,7 @@ class CommunityPost(Base):
     likes: Mapped[int] = mapped_column(Integer, default=0)
     replies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class CommunityMessage(Base):
@@ -303,6 +308,7 @@ class CommunityMessage(Base):
     body: Mapped[str] = mapped_column(Text)
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class ProfilePayload(BaseModel):
@@ -523,6 +529,8 @@ def b64(value: bytes) -> str:
 def send_email(to_email: str, subject: str, body: str, reply_to: str | None = None, attachment_path: str | None = None) -> str:
     host, username, password = os.getenv("SMTP_HOST", "smtp.gmail.com"), os.getenv("SMTP_USERNAME", ""), os.getenv("SMTP_PASSWORD", "")
     sender = os.getenv("EMAIL_FROM", username)
+    if notifications.is_demo_email(to_email):
+        return "skipped_demo"  # demo accounts never get email
     if not (host and username and password and sender):
         return "not_configured"
     message = EmailMessage()
@@ -608,7 +616,9 @@ def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] 
         "ui ux": ["ui ux", "ui/ux", "user experience", "user interface"],
     }
     def norm(value: Any) -> str:
-        text = re.sub(r"[^a-z0-9+#./\s-]", " ", str(value).lower())
+        # Same steps as normalize() in src/services/matching.ts, accents included.
+        text = "".join(char for char in unicodedata.normalize("NFKD", str(value).lower()) if not unicodedata.combining(char))
+        text = re.sub(r"[^a-z0-9+#./\s-]", " ", text)
         text = re.sub(r"[./-]+", " ", text)
         return re.sub(r"\s+", " ", text).strip()
     def canonical(value: Any) -> str:
@@ -629,7 +639,8 @@ def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] 
     matched = [skill for skill in required if skill in profile_skills or norm(skill) in skill_text]
     missing = [skill for skill in required if skill not in matched]
     coverage = len(matched) / len(required) if required else 0
-    skills_score = round(35 + 35 * coverage) if required and matched else (25 if not required else 0)
+    # Round halves up, like Math.round in the browser, so both show the same score.
+    skills_score = int(35 + 35 * coverage + 0.5) if required and matched else (25 if not required else 0)
 
     targets = [norm(opp.get("degreeTarget", "")), *[norm(item) for item in opp.get("eligibleMajors", [])]]
     targets = [value for value in targets if value]
@@ -688,10 +699,11 @@ def notify_company_signup(employer_id: str, company_name: str, company_email: st
         f"company_signup:{employer_id}",
         {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
         fallback=smtp_fallback,
+        recipient_is_demo=notifications.is_demo_email(company_email),
     )
 
 
-def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str) -> str:
+def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str, recipient_is_demo: bool = False) -> str:
     portal_url = app_base_url()
     if decision == "approved":
         subject, body = "APU NEXT | Your employer account is approved", f"Hi {contact_name},\n\nGood news: the APU Career Centre has approved {company_name} on APU NEXT. You can sign in now and post your internships: {portal_url}\n\nAPU Career Centre"
@@ -702,16 +714,20 @@ def notify_company_decision(employer_id: str, decision: str, company_name: str, 
         f"company_decision:{employer_id}:{decision}",
         {"decision": decision, "company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
         fallback=lambda: send_email(company_email, subject, body),
+        recipient_email=company_email,
+        recipient_is_demo=recipient_is_demo,
     )
 
 
-def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None) -> str:
+def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None, recipient_is_demo: bool = False) -> str:
     session_date, session_time = notifications.local_date_time(scheduled_at)
     return notifications.notify(
         "session_confirmed",
         f"session_confirmed:{booking_id}:{scheduled_at.isoformat() if scheduled_at else ''}",
         {"student_name": student_name, "student_email": student_email, "session_type": session_type, "session_date": session_date, "session_time": session_time},
         fallback=lambda: send_email(student_email, f"APU NEXT | Your Career Support session is confirmed: {session_date} at {session_time}", f"Hi {student_name},\n\nYour Career Support session is confirmed.\n\nSession: {session_type}\nDate: {session_date}\nTime: {session_time}\n\nYou can see it under My Requests in APU NEXT. If you can no longer make it, please let the Career Centre know.\n\nAPU Career Centre"),
+        recipient_email=student_email,
+        recipient_is_demo=recipient_is_demo,
     )
 
 
@@ -722,11 +738,14 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     account = db.get(Account, student_id)
     if not account:
         return "no_account"
+    if account.is_demo or notifications.is_demo_email(account.email):
+        return "skipped_demo"  # demo students match like real ones but are never emailed
     link = f"{app_base_url()}/?page=opportunities&opportunity={opportunity.get('id')}"
     status = notifications.notify(
         "strong_match",
         event_id,
         {"student_name": account.name, "student_email": account.email, "internship_title": opportunity.get("title", "Internship"), "company_name": opportunity.get("company", "the listed company"), "match_score": score, "portal_url": link},
+        recipient_email=account.email,
         fallback=lambda: send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection."),
     )
     if status in ("sent", "n8n"):
@@ -746,7 +765,7 @@ def recompute(db: Session, student_id: str) -> None:
         row = existing.get(opp.id)
         if result and result["score"] >= 80:
             if row is None:
-                row = Match(id=f"{student_id}:{opp.id}", student_id=student_id, opportunity_id=opp.id, response=None)
+                row = Match(id=f"{student_id}:{opp.id}", student_id=student_id, opportunity_id=opp.id, response=None, is_demo=bool(student.is_demo or opp.is_demo))
                 db.add(row)
             row.score, row.components, row.reasons = result["score"], result["components"], result["reasons"]
         elif row:
@@ -756,12 +775,32 @@ def recompute(db: Session, student_id: str) -> None:
             row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["Opportunity is no longer published"]
 
 
-DEMO_FLAG_TABLES = ("accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources")
+def refresh_all_matches(db: Session) -> None:
+    """Work out every student's matches again, as a student's own Matches page does.
+
+    Staff pages count matches from the stored rows; refreshing them first means a
+    listing whose deadline passed, or a profile that changed, gives the same count
+    on the staff pages as on the student's own pages.
+    """
+    for student_id in db.scalars(select(Student.id)).all():
+        recompute(db, student_id)
+    db.flush()
+
+
+DEMO_FLAG_TABLES = (
+    "accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources",
+    "approval_history", "internship_reports", "internship_report_files", "community_posts", "community_messages",
+)
 
 
 @app.on_event("startup")
 def initialize_database() -> None:
     refresh_careerjet_ip_status()
+    ensure_database_columns()
+
+
+def ensure_database_columns() -> None:
+    """Create missing tables and, on SQLite, add columns older local databases lack."""
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
         columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(students)").fetchall()} if DATABASE_URL.startswith("sqlite") else set()
@@ -943,7 +982,7 @@ def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account:
         employer.approval_status = "Approved" if payload.decision == "approve" else "Rejected"
         db.commit()
         if employer.approval_status != previous_status:
-            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name)
+            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name, bool(employer.is_demo))
         return {"id": employer.id, "approvalStatus": employer.approval_status}
 
 
@@ -2250,7 +2289,7 @@ def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, accoun
         if side == "staff" and payload.action == "accept" and booking.status == "accepted":
             student = db.get(Account, booking.requester_id)
             if student:
-                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at)
+                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at, bool(student.is_demo))
         return _booking_result(db, booking, side)
 
 
@@ -3052,7 +3091,7 @@ def create_opportunity(payload: OpportunityPayload, account: Account = Depends(r
         for student in db.scalars(select(Student)).all():
             result = match_score(student.data, data)
             if result and result["score"] >= 80:
-                db.merge(Match(id=f"{student.id}:{data['id']}", student_id=student.id, opportunity_id=data["id"], score=result["score"], components=result["components"], reasons=result["reasons"]))
+                db.merge(Match(id=f"{student.id}:{data['id']}", student_id=student.id, opportunity_id=data["id"], score=result["score"], components=result["components"], reasons=result["reasons"], is_demo=bool(student.is_demo)))
                 matched.append({"studentId": student.id, **result})
                 notify_student_match(db, student.id, data, result["score"])
         db.commit()
@@ -3158,6 +3197,8 @@ def pending_employer_opportunities(account: Account = Depends(require_role("admi
 @app.get("/api/v1/admin/opportunities/summary")
 def admin_summary(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
     with Session(engine) as db:
+        refresh_all_matches(db)
+        db.commit()
         result = []
         for opp in db.scalars(select(OpportunityRecord)).all():
             if opp.status != "Approved":
@@ -3170,7 +3211,8 @@ def admin_summary(account: Account = Depends(require_role("admin"))) -> list[dic
                     skills = {str(value).lower() for value in student.data.get("skills", [])}
                     matched_skills = [value for value in opp.data.get("skills", []) if str(value).lower() in skills]
                     details.append({"studentId": student.id, "studentName": student.data.get("name", student.id), "programme": f"{student.data.get('degree', '')} · {student.data.get('major', '')}", "matchedSkills": matched_skills, "score": row.score, "components": row.components, "reasons": row.reasons, "response": row.response})
-            result.append({"opportunity": opp.data, "strongMatches": len(matches), "interested": sum(x.response == "interested" for x in matches), "passed": sum(x.response == "passed" for x in matches), "matches": details})
+            # Count only the matches listed, so the number and the list always agree.
+            result.append({"opportunity": opp.data, "strongMatches": len(details), "interested": sum(x["response"] == "interested" for x in details), "passed": sum(x["response"] == "passed" for x in details), "matches": details})
         return result
 
 
@@ -3208,7 +3250,7 @@ def admin_opportunity_detail(opportunity_id: str, account: Account = Depends(req
                 "profile": employer.employer_profile or {},
                 "approvalStatus": employer.approval_status,
             } if employer else None),
-            "applicationCount": len(applications),
+            "applicationCount": len(applicant_rows),
             "applicants": applicant_rows,
             "approvalHistory": [{"action": event.action, "actor": event.actor, "createdAt": event.created_at.isoformat()} for event in events],
         }
@@ -3229,7 +3271,7 @@ def decide_employer_opportunity(opportunity_id: str, payload: OpportunityDecisio
             for student in db.scalars(select(Student)).all():
                 result = match_score(student.data, item.data)
                 if result and result["score"] >= 80:
-                    db.merge(Match(id=f"{student.id}:{item.id}", student_id=student.id, opportunity_id=item.id, score=result["score"], components=result["components"], reasons=result["reasons"]))
+                    db.merge(Match(id=f"{student.id}:{item.id}", student_id=student.id, opportunity_id=item.id, score=result["score"], components=result["components"], reasons=result["reasons"], is_demo=bool(student.is_demo or item.is_demo)))
                     matched.append({"studentId": student.id, "score": result["score"]})
                     notify_student_match(db, student.id, item.data, result["score"])
         db.commit()
@@ -4045,6 +4087,8 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
     filters, so one request feeds every number on the page. Read only.
     """
     with Session(engine) as db:
+        refresh_all_matches(db)
+        db.commit()
         accounts = {item.id: item for item in db.scalars(select(Account)).all()}
         students = db.scalars(select(Student)).all()
         opportunity_rows = db.scalars(select(OpportunityRecord)).all()
@@ -4107,7 +4151,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "hasCv": bool(student.cv_file_name or profile.get("cvFileName")),
                 "openToMatches": profile.get("openToMatches") is not False,
                 "createdAt": _iso(owner.created_at if owner else student.updated_at),
-                "matches": matches[:20],
+                "matches": matches,
                 "matchCount": len(matches),
                 "applicationCount": applications_by_student.get(student.id, 0),
             })

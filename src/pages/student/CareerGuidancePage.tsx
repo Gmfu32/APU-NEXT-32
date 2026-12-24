@@ -59,6 +59,9 @@ function studentProgramme(profile: { programmeId?: string; degree: string; major
   if (/artificial intelligence|intelligent systems|artificial-intelligence/.test(text)) return 'Artificial Intelligence';
   if (/information technology|cloud computing|information-technology/.test(text)) return 'Information Technology';
   if (/data science|data analytics|data-analytics|analytics/.test(text)) return 'Data Science/Analytics';
+  // Learn has four programme groups; these degrees read the closest one.
+  if (/cyber security|cyber-security/.test(text)) return 'Information Technology';
+  if (/fintech|accounting/.test(text)) return 'Data Science/Analytics';
   return null;
 }
 
