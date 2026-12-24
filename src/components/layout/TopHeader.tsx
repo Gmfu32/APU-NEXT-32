@@ -263,7 +263,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ assistantOpen, onToggleAss
                 height={40}
                 className="portal-navigation__logo h-10 w-auto object-contain"
               />
-              <span className="portal-navigation__brand-name mt-0.5 block whitespace-nowrap text-[11px] font-extrabold leading-none tracking-[.18em] text-amber-700">APU NEXT</span>
+              <span className="portal-navigation__brand-name mt-0.5 block whitespace-nowrap text-[11px] font-extrabold leading-none tracking-[.18em] text-amber-500 [text-shadow:0_0_1px_rgba(15,23,42,0.35)]">APU NEXT</span>
             </span>
           </button>
 
