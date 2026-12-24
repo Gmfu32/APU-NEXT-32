@@ -1,5 +1,6 @@
 """APU NEXT API: account access, student profiles, opportunity matching and requests."""
 import base64
+import contextvars
 import hashlib
 import hmac
 import html
@@ -33,6 +34,7 @@ from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
 from . import learning_discovery
 from . import career_support
+from . import notifications
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
@@ -481,6 +483,27 @@ app.add_middleware(
 )
 bearer = HTTPBearer(auto_error=False)
 
+# The frontend address that made the current request, so email links follow whatever port the
+# app runs on (3000, 3001, ...). Only origins the CORS settings already allow are trusted.
+REQUEST_APP_ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar("request_app_origin", default="")
+
+
+def trusted_app_origin(origin: str) -> str:
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return ""
+    allowed = [item.strip().rstrip("/") for item in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",") if item.strip()]
+    pattern = os.getenv("CORS_ORIGIN_REGEX", r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+    if origin in allowed or (pattern and re.fullmatch(pattern, origin)):
+        return origin
+    return ""
+
+
+@app.middleware("http")
+async def remember_app_origin(request: Request, call_next: Any) -> Any:
+    REQUEST_APP_ORIGIN.set(trusted_app_origin(request.headers.get("origin", "")))
+    return await call_next(request)
+
 KNOWLEDGE_PATH = BACKEND_DIR / "knowledge" / "apu_internship_documents.txt"
 
 
@@ -627,6 +650,62 @@ def is_career_centre_listing(data: dict[str, Any]) -> bool:
     return str(data.get("sourceLabel", "")).startswith("Career Centre")
 
 
+def run_later(background_tasks: BackgroundTasks | None, func: Any, *args: Any) -> None:
+    """Send a notification after the response; outside a request (tests, scripts) skip it."""
+    if isinstance(background_tasks, BackgroundTasks):
+        background_tasks.add_task(func, *args)
+
+
+def app_base_url() -> str:
+    """The frontend that made this request, otherwise APP_BASE_URL, otherwise localhost:3000."""
+    return REQUEST_APP_ORIGIN.get() or os.getenv("APP_BASE_URL", "").strip().rstrip("/") or "http://localhost:3000"
+
+
+def employer_company_name(employer: Account) -> str:
+    return str((employer.employer_profile or {}).get("companyName") or employer.name)
+
+
+def notify_company_signup(employer_id: str, company_name: str, company_email: str, contact_name: str) -> str:
+    staff_email = os.getenv("CAREER_CENTER_EMAIL", "").strip()
+    portal_url = app_base_url()
+
+    def smtp_fallback() -> str:
+        if not staff_email:
+            return "not_configured"
+        return send_email(staff_email, f"APU NEXT | New company waiting for approval: {company_name}", f"Hi Career Centre team,\n\n{company_name} has just signed up on APU NEXT and is waiting for approval.\nContact: {contact_name} ({company_email})\n\nOpen the Career Centre portal and go to Company registrations to approve or reject it: {portal_url}\n\nAPU NEXT")
+
+    return notifications.notify(
+        "company_signup",
+        f"company_signup:{employer_id}",
+        {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
+        fallback=smtp_fallback,
+    )
+
+
+def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str) -> str:
+    portal_url = app_base_url()
+    if decision == "approved":
+        subject, body = "APU NEXT | Your employer account is approved", f"Hi {contact_name},\n\nGood news: the APU Career Centre has approved {company_name} on APU NEXT. You can sign in now and post your internships: {portal_url}\n\nAPU Career Centre"
+    else:
+        subject, body = "APU NEXT | Update on your employer registration", f"Hi {contact_name},\n\nThank you for registering {company_name} on APU NEXT. After review, the APU Career Centre was not able to approve the account this time.\n\nIf you think this is a mistake, you can reply to this email and the Career Centre will take another look.\n\nAPU Career Centre"
+    return notifications.notify(
+        "company_decision",
+        f"company_decision:{employer_id}:{decision}",
+        {"decision": decision, "company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
+        fallback=lambda: send_email(company_email, subject, body),
+    )
+
+
+def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None) -> str:
+    session_date, session_time = notifications.local_date_time(scheduled_at)
+    return notifications.notify(
+        "session_confirmed",
+        f"session_confirmed:{booking_id}:{scheduled_at.isoformat() if scheduled_at else ''}",
+        {"student_name": student_name, "student_email": student_email, "session_type": session_type, "session_date": session_date, "session_time": session_time},
+        fallback=lambda: send_email(student_email, f"APU NEXT | Your Career Support session is confirmed: {session_date} at {session_time}", f"Hi {student_name},\n\nYour Career Support session is confirmed.\n\nSession: {session_type}\nDate: {session_date}\nTime: {session_time}\n\nYou can see it under My Requests in APU NEXT. If you can no longer make it, please let the Career Centre know.\n\nAPU Career Centre"),
+    )
+
+
 def notify_student_match(db: Session, student_id: str, opportunity: dict[str, Any], score: int) -> str:
     event_id = f"match-email:{student_id}:{opportunity.get('id')}"
     if db.get(ApprovalEvent, event_id):
@@ -634,9 +713,14 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     account = db.get(Account, student_id)
     if not account:
         return "no_account"
-    link = f"{os.getenv('APP_BASE_URL', 'http://localhost:3000')}/?page=opportunities&opportunity={opportunity.get('id')}"
-    status = send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection.")
-    if status == "sent":
+    link = f"{app_base_url()}/?page=opportunities&opportunity={opportunity.get('id')}"
+    status = notifications.notify(
+        "strong_match",
+        event_id,
+        {"student_name": account.name, "student_email": account.email, "internship_title": opportunity.get("title", "Internship"), "company_name": opportunity.get("company", "the listed company"), "match_score": score, "portal_url": link},
+        fallback=lambda: send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection."),
+    )
+    if status in ("sent", "n8n"):
         db.add(ApprovalEvent(id=event_id, opportunity_id=str(opportunity.get("id")), action="match_email_sent", actor=student_id))
     return status
 
@@ -708,7 +792,7 @@ def list_programmes() -> list[dict[str, Any]]:
 
 
 @app.post("/api/v1/auth/register", status_code=201)
-def register(payload: AuthPayload) -> dict[str, Any]:
+def register(payload: AuthPayload, background_tasks: BackgroundTasks = None) -> dict[str, Any]:  # type: ignore[assignment]
     role = payload.role or "student"
     if role not in {"student", "employer", "admin"}:
         raise HTTPException(422, "Choose a valid account type")
@@ -740,6 +824,7 @@ def register(payload: AuthPayload) -> dict[str, Any]:
         db.commit()
         db.refresh(account)
         if role == "employer":
+            run_later(background_tasks, notify_company_signup, account.id, account.name, account.email, account.name)
             return {"token": "", "user": {"id": account.id, "name": account.name, "email": account.email, "role": account.role, "subtitle": "Employer", "initials": "".join(part[0] for part in account.name.split()[:2]).upper(), "verifiedEmail": False}, "approvalStatus": "Pending", "message": "Company registration submitted. Career Centre approval is required before sign in."}
         return account_result(account)
 
@@ -828,13 +913,16 @@ def get_admin_employer_detail(employer_id: str, account: Account = Depends(requi
 
 
 @app.put("/api/v1/admin/employers/{employer_id}/decision")
-def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account: Account = Depends(require_role("admin"))) -> dict[str, str]:
+def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account: Account = Depends(require_role("admin")), background_tasks: BackgroundTasks = None) -> dict[str, str]:  # type: ignore[assignment]
     with Session(engine) as db:
         employer = db.get(Account, employer_id)
         if not employer or employer.role != "employer":
             raise HTTPException(404, "Employer account not found")
+        previous_status = employer.approval_status
         employer.approval_status = "Approved" if payload.decision == "approve" else "Rejected"
         db.commit()
+        if employer.approval_status != previous_status:
+            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name)
         return {"id": employer.id, "approvalStatus": employer.approval_status}
 
 
@@ -2108,7 +2196,7 @@ def list_support_bookings(account: Account = Depends(require_role("student"))) -
         }
 
 
-def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account, staff_route: bool) -> dict[str, Any]:
+def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account, staff_route: bool, background_tasks: BackgroundTasks | None = None) -> dict[str, Any]:
     with Session(engine) as db:
         booking = db.get(CareerSupportBooking, booking_id)
         if not booking:
@@ -2138,6 +2226,10 @@ def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, accoun
         booking.updated_at = career_support.utc_now()
         db.commit()
         db.refresh(booking)
+        if side == "staff" and payload.action == "accept" and booking.status == "accepted":
+            student = db.get(Account, booking.requester_id)
+            if student:
+                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at)
         return _booking_result(db, booking, side)
 
 
@@ -2217,8 +2309,8 @@ def list_staff_support_bookings(account: Account = Depends(require_role("admin")
 
 
 @app.post("/api/v1/admin/career-support/bookings/{booking_id}/actions")
-def act_on_staff_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
-    return _act_on_booking(booking_id, payload, account, staff_route=True)
+def act_on_staff_support_booking(booking_id: str, payload: CareerSupportActionPayload, account: Account = Depends(require_role("admin")), background_tasks: BackgroundTasks = None) -> dict[str, Any]:  # type: ignore[assignment]
+    return _act_on_booking(booking_id, payload, account, staff_route=True, background_tasks=background_tasks)
 
 
 @app.get("/api/v1/opportunities")
