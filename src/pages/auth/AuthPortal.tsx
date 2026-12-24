@@ -83,7 +83,7 @@ export const AuthPortal: React.FC = () => {
                 className="h-16 w-auto shrink-0 object-contain sm:h-20"
               />
               <span className="min-w-0">
-                <span className="block text-lg font-extrabold leading-tight tracking-wide text-white">APU NEXT</span>
+                <span className="block text-lg font-extrabold leading-tight tracking-wide text-[#F6D810]">APU NEXT</span>
                 <span className="mt-0.5 block text-[10px] font-medium tracking-wide text-blue-100 sm:text-xs">
                   Student Career Platform
                 </span>
