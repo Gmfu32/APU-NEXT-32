@@ -16,6 +16,10 @@ const CATEGORY_OPTIONS = [
   { value: 'guides', label: 'CV & interview guides', icon: FileText },
   { value: 'skills', label: 'Skills', icon: GraduationCap },
 ] as const;
+const FOCUS_OPTIONS = [
+  { value: 'cv', label: 'CV writing' },
+  { value: 'interview', label: 'Interview preparation' },
+] as const;
 const EVENT_TYPES = [
   { value: 'apu_in_person', label: 'In-person at APU campus' },
   { value: 'city_in_person', label: 'Off campus in a selected city' },
@@ -25,6 +29,7 @@ const EVENT_TYPES = [
 type Category = typeof CATEGORY_OPTIONS[number]['value'];
 type EventType = typeof EVENT_TYPES[number]['value'];
 type ResourceStatus = 'Draft' | 'Pending Review' | 'Published' | 'Hidden';
+type Focus = '' | 'cv' | 'interview' | 'skills';
 type Resource = {
   id: string;
   title: string;
@@ -57,6 +62,15 @@ type Resource = {
   organizer: string;
   registrationUrl: string;
   evergreen: boolean;
+  focus: Focus;
+};
+type DiscoveryKind = 'events' | 'guides';
+type DiscoveryCandidate = Omit<Resource, 'id' | 'status' | 'createdAt' | 'updatedAt'> & {
+  track: string;
+  reason: string;
+  publishedAt?: string | null;
+  countrySpecific?: boolean;
+  apuEvent?: boolean;
 };
 type YouTubeCandidate = {
   videoId: string;
@@ -87,8 +101,93 @@ const EMPTY_RESOURCE: Omit<Resource, 'id' | 'status' | 'createdAt' | 'updatedAt'
   title: '', category: 'videos', description: '', sourceDescription: '', sourceName: 'APU Career Centre', sourceUrl: '', imageUrl: '', imageAlt: '',
   programmes: [], locations: [], skills: [], eventType: '', eventCity: '', venueType: '', eventDate: '', eventEndDate: '',
   startTime: '', endTime: '', timezone: 'Asia/Kuala_Lumpur', venueName: '', building: '',
-  room: '', address: '', onlineUrl: '', organizer: '', registrationUrl: '', evergreen: false,
+  room: '', address: '', onlineUrl: '', organizer: '', registrationUrl: '', evergreen: false, focus: '',
 };
+
+const TRACK_LABELS: Record<string, string> = {
+  apu_events: 'APU', city_events: 'In the city', online_live: 'Online live', courses: 'Self-paced course',
+  cv: 'CV writing', interview: 'Interview prep', skills: 'In-demand skills',
+};
+const DISCOVERY_COPY: Record<DiscoveryKind, { title: string; description: string; button: string; empty: string }> = {
+  events: {
+    title: 'Find upcoming events & courses',
+    description: 'Searches APU events first, then in-person events in the chosen city, online live sessions, and self-paced courses for the programme. Past events, listing pages, and pages without a clear date are left out.',
+    button: 'Search events & courses',
+    empty: 'No upcoming events or courses were found. Try another topic or add one manually.',
+  },
+  guides: {
+    title: 'Find CV, interview & skills guidance',
+    description: 'Searches for CV advice, interview preparation, and the skills employers in the chosen country ask for. Country-specific guidance is listed first.',
+    button: 'Search guidance',
+    empty: 'No suitable guidance was found. Try another topic or add one manually.',
+  },
+};
+
+function eventWhen(candidate: Pick<Resource, 'eventType' | 'eventDate' | 'eventEndDate' | 'startTime' | 'endTime'>) {
+  if (candidate.eventType === 'online_self_paced') return 'Any time';
+  if (!candidate.eventDate) return '';
+  const range = candidate.eventEndDate && candidate.eventEndDate !== candidate.eventDate ? `${candidate.eventDate} to ${candidate.eventEndDate}` : candidate.eventDate;
+  return `${range}${candidate.startTime ? ` · ${candidate.startTime}${candidate.endTime ? `–${candidate.endTime}` : ''}` : ''}`;
+}
+
+function DiscoveryPanel({ kind, onUse, onCreate }: { kind: DiscoveryKind; onUse: (candidate: DiscoveryCandidate) => void; onCreate: () => void }) {
+  const { showToast } = useApp();
+  const [programme, setProgramme] = useState('');
+  const [location, setLocation] = useState('');
+  const [topic, setTopic] = useState('');
+  const [results, setResults] = useState<DiscoveryCandidate[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const copy = DISCOVERY_COPY[kind];
+
+  useEffect(() => { setResults([]); setError(''); setNote(''); }, [kind]);
+
+  const search = async () => {
+    if (!programme || !location) return showToast('Choose a programme and location first.');
+    setLoading(true);
+    setError('');
+    setNote('');
+    setResults([]);
+    try {
+      const { data } = await apiRequest<{ results: DiscoveryCandidate[]; errors?: string[]; error?: string | null; filteredCount?: number }>(`/admin/learning-resources/discover/${kind}`, {
+        method: 'POST',
+        body: JSON.stringify({ programme, location, topic }),
+      });
+      setResults(data.results);
+      if (data.error) setError(data.error);
+      else if (!data.results.length) setNote(copy.empty);
+      else setNote(`${data.results.length} suggestions to review${data.filteredCount ? ` · ${data.filteredCount} other pages were left out` : ''}.${data.errors?.length ? ' Some searches failed, so these are partial results.' : ''}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Search failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+    <div className="mb-3"><h3 className="font-bold text-slate-900">{copy.title}</h3><p className="mt-1 text-xs text-slate-600">{copy.description} Nothing is saved until you review a suggestion.</p></div>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.2fr_auto]">
+      <label className={labelClass}>Programme<select className={fieldClass} value={programme} onChange={(event) => setProgramme(event.target.value)}><option value="">Choose a programme</option>{PROGRAMMES.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label className={labelClass}>Location<select className={fieldClass} value={location} onChange={(event) => setLocation(event.target.value)}><option value="">Choose a location</option>{LOCATIONS.map((item) => <option key={item}>{item}</option>)}</select></label>
+      <label className={labelClass}>Topic (optional)<input className={fieldClass} maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder={kind === 'events' ? 'Cloud, hackathon, AI' : 'Technical interviews, ATS, SQL'}/></label>
+      <button type="button" onClick={() => void search()} disabled={loading} className="mt-1.5 inline-flex items-center justify-center gap-2 self-end rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"><Search size={15}/>{loading ? 'Searching…' : copy.button}</button>
+    </div>
+    {error && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
+    {note && <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900">{note}</p>}
+    {results.length > 0 && <div className="mt-4 grid gap-3 lg:grid-cols-2">{results.map((candidate) => <article key={candidate.sourceUrl} className="flex gap-3 rounded-xl border border-slate-200 bg-white p-3">
+      {candidate.imageUrl ? <img src={candidate.imageUrl} alt="" className="h-24 w-36 shrink-0 rounded-lg bg-slate-100 object-cover"/> : <div className="grid h-24 w-36 shrink-0 place-items-center rounded-lg bg-slate-100 text-xs text-slate-400">No image</div>}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap gap-1.5"><span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{TRACK_LABELS[candidate.track] || candidate.track}</span>{candidate.apuEvent && candidate.track !== 'apu_events' && <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">APU</span>}{candidate.eventType === 'apu_in_person' && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">On campus · add venue type and room</span>}{candidate.countrySpecific && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Local</span>}</div>
+        <h3 className="mt-1.5 line-clamp-2 text-sm font-bold text-slate-900">{candidate.title}</h3>
+        <p className="mt-1 text-xs text-slate-500">{candidate.sourceName}{kind === 'events' && eventWhen(candidate) ? ` · ${eventWhen(candidate)}` : ''}{candidate.eventType === 'city_in_person' && (candidate.venueName || candidate.address) ? ` · ${candidate.venueName || candidate.address}` : ''}</p>
+        <p className="mt-2 line-clamp-3 text-xs leading-5 text-slate-700">{candidate.description || 'Review the original source and add a summary.'}</p>
+        <div className="mt-2 flex flex-wrap gap-3"><a href={candidate.sourceUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">Open source <ExternalLink size={11}/></a><button type="button" onClick={() => onUse(candidate)} className="text-xs font-bold text-blue-700 hover:underline">Review &amp; edit</button></div>
+      </div>
+    </article>)}</div>}
+    <div className="mt-3 flex justify-end"><button type="button" onClick={onCreate} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:border-blue-200 hover:text-blue-700"><Plus size={15}/>Create manually</button></div>
+  </div>;
+}
 
 const statusStyles: Record<ResourceStatus, string> = {
   Draft: 'bg-slate-100 text-slate-700',
@@ -205,7 +304,8 @@ export const LearningResourcesPage: React.FC = () => {
     try {
       const endpoint = editingId ? `/admin/learning-resources/${encodeURIComponent(editingId)}` : '/admin/learning-resources';
       const method = editingId ? 'PUT' : 'POST';
-      await apiRequest<Resource>(endpoint, { method, body: JSON.stringify({ resource: form, status }) });
+      const focus: Focus = form.category === 'guides' ? (form.focus === 'interview' ? 'interview' : 'cv') : form.category === 'skills' ? 'skills' : '';
+      await apiRequest<Resource>(endpoint, { method, body: JSON.stringify({ resource: { ...form, focus }, status }) });
       await loadResources();
       resetForm();
       showToast(status === 'Draft' ? 'Draft saved.' : 'Resource submitted for review.');
@@ -347,6 +447,14 @@ export const LearningResourcesPage: React.FC = () => {
     showToast('Article details loaded. Review the source, image, and summary before saving.');
   };
 
+  const useDiscoveryCandidate = (candidate: DiscoveryCandidate) => {
+    const { track: _track, reason: _reason, publishedAt: _publishedAt, countrySpecific: _countrySpecific, apuEvent: _apuEvent, ...resource } = candidate;
+    setEditingId(null);
+    setForm({ ...EMPTY_RESOURCE, ...resource });
+    document.getElementById('resource-editor')?.scrollIntoView({ behavior: 'smooth' });
+    showToast(candidate.category === 'events' ? 'Event details loaded. Check the date, venue, and link against the source before saving.' : 'Guidance loaded. Check the source and summary before saving.');
+  };
+
   const imageSource = (imageUrl: string) => imageUrl.startsWith('/')
     ? `${API_CONFIG.baseUrl.replace(/\/api\/v1\/?$/, '')}${imageUrl}`
     : imageUrl;
@@ -357,7 +465,7 @@ export const LearningResourcesPage: React.FC = () => {
 
   return <main className="mx-auto max-w-7xl space-y-5 pb-10">
     <header className="relative isolate overflow-hidden rounded-2xl bg-gradient-to-br from-[#0D1526] via-[#152c60] to-blue-700 p-6 text-white shadow-sm sm:p-8">
-      <div className="relative z-10 flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[.16em] text-blue-200">Career Centre · Content workspace</p><h1 className="mt-2 text-3xl font-bold">Learning Resources</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-blue-100">Find video suggestions, create resources, and review what students can learn from.</p></div><button type="button" onClick={() => startNewResource(activeCategory)} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-blue-800 shadow-sm hover:bg-blue-50"><Plus size={16}/>Create resource</button></div>
+      <div className="relative z-10 flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[.16em] text-blue-200">Career Centre · Content workspace</p><h1 className="mt-2 text-3xl font-bold">Learning Resources</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-blue-100">Find videos, news, events, courses, and CV and interview guidance, then review what students can learn from.</p></div><button type="button" onClick={() => startNewResource(activeCategory)} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-blue-800 shadow-sm hover:bg-blue-50"><Plus size={16}/>Create resource</button></div>
     </header>
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Learning resource counts">
@@ -379,7 +487,7 @@ export const LearningResourcesPage: React.FC = () => {
           {youtubeError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{youtubeError}</p>}
           {youtubeSummaryNote && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">{youtubeSummaryNote}</p>}
           {youtubeResults.length > 0 && <div className="mt-4 grid gap-3 lg:grid-cols-2"><p className="text-xs font-semibold text-slate-500 lg:col-span-2">{youtubeResults.length} suggestions</p>{youtubeResults.map((candidate) => <article key={candidate.videoId} className="flex gap-3 rounded-xl border border-slate-200 bg-white p-3"><img src={candidate.thumbnailUrl} alt="" className="h-20 w-32 shrink-0 rounded-lg bg-slate-100 object-cover"/><div className="min-w-0 flex-1"><h3 className="line-clamp-2 text-sm font-bold text-slate-900">{candidate.title}</h3><p className="mt-1 text-xs text-slate-500">{candidate.channelTitle}{candidate.publishedAt ? ` · ${new Date(candidate.publishedAt).toLocaleDateString()}` : ''}</p><p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-700">{candidate.summary || candidate.description || 'No description was provided for this video.'}</p>{candidate.description && <details className="mt-1 text-[11px] text-slate-500"><summary className="cursor-pointer font-semibold">Original YouTube description</summary><p className="mt-1 whitespace-pre-line">{candidate.description}</p></details>}<div className="mt-2 flex flex-wrap gap-3"><a href={candidate.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">Open video <ExternalLink size={11}/></a><button type="button" onClick={() => useYouTubeCandidate(candidate)} className="text-xs font-bold text-blue-700 hover:underline">Review &amp; edit</button></div></div></article>)}</div>}
-        </div> : activeCategory === 'news' ? <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="mb-3"><h3 className="font-bold text-slate-900">Find recent news &amp; insights</h3><p className="mt-1 text-xs text-slate-600">Searches the four student-relevance tracks in order, country sources first. Global sources are the fallback; only items dated within the last three days are shown.</p></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.2fr_1.2fr_auto]"><label className={labelClass}>Programme<select className={fieldClass} value={newsProgramme} onChange={(event) => setNewsProgramme(event.target.value)}><option value="">Choose a programme</option>{PROGRAMMES.map((item) => <option key={item}>{item}</option>)}</select></label><label className={labelClass}>Location<select className={fieldClass} value={newsLocation} onChange={(event) => setNewsLocation(event.target.value)}><option value="">Choose a location</option>{LOCATIONS.map((item) => <option key={item}>{item}</option>)}</select></label><label className={labelClass}>Topic (optional)<input className={fieldClass} maxLength={120} value={newsTopic} onChange={(event) => setNewsTopic(event.target.value)} placeholder="AI, software, data careers"/></label><button type="button" onClick={() => void searchNews()} disabled={newsLoading} className="mt-1.5 inline-flex items-center justify-center gap-2 self-end rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"><Search size={15}/>{newsLoading ? 'Searching…' : 'Search news'}</button></div>{newsError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{newsError}</p>}{newsNote && <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900">{newsNote}</p>}{newsResults.length > 0 && <div className="mt-4 grid gap-3 lg:grid-cols-2"><p className="text-xs font-semibold text-slate-500 lg:col-span-2">{newsResults.length} recent suggestions</p>{newsResults.map((candidate) => <article key={candidate.sourceUrl} className="flex gap-3 rounded-xl border border-slate-200 bg-white p-3">{candidate.imageUrl ? <img src={candidate.imageUrl} alt="" className="h-24 w-36 shrink-0 rounded-lg bg-slate-100 object-cover"/> : <div className="grid h-24 w-36 shrink-0 place-items-center rounded-lg bg-slate-100 text-xs text-slate-400">No image</div>}<div className="min-w-0 flex-1"><h3 className="line-clamp-2 text-sm font-bold text-slate-900">{candidate.title}</h3><p className="mt-1 text-xs text-slate-500">{candidate.sourceName}{candidate.publishedAt ? ` · ${new Date(candidate.publishedAt).toLocaleDateString()}` : ''}{candidate.sourceScope === 'global_fallback' ? ' · Global' : ''}</p><p className="mt-2 line-clamp-3 text-xs leading-5 text-slate-700">{candidate.description || candidate.snippet || 'Review the original source and add a summary.'}</p><div className="mt-2 flex flex-wrap gap-3"><a href={candidate.sourceUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">Open article <ExternalLink size={11}/></a><button type="button" onClick={() => useNewsCandidate(candidate)} className="text-xs font-bold text-blue-700 hover:underline">Review &amp; edit</button></div></div></article>)}</div>}<div className="mt-3 flex justify-end"><button type="button" onClick={() => startNewResource('news')} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:border-blue-200 hover:text-blue-700"><Plus size={15}/>Create manually</button></div></div> : <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4"><p className="max-w-2xl text-sm text-slate-600">{activeCategory === 'events' ? 'Create an APU, city, or online event or course with its full details.' : 'Add a CV guide, interview resource, or practical skills material.'}</p><button type="button" onClick={() => startNewResource(activeCategory)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:border-blue-200 hover:text-blue-700"><Plus size={15}/>Create manually</button></div>}
+        </div> : activeCategory === 'news' ? <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="mb-3"><h3 className="font-bold text-slate-900">Find recent news &amp; insights</h3><p className="mt-1 text-xs text-slate-600">Searches the four student-relevance tracks in order, country sources first. Global sources are the fallback; only items dated within the last three days are shown.</p></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1.2fr_1.2fr_auto]"><label className={labelClass}>Programme<select className={fieldClass} value={newsProgramme} onChange={(event) => setNewsProgramme(event.target.value)}><option value="">Choose a programme</option>{PROGRAMMES.map((item) => <option key={item}>{item}</option>)}</select></label><label className={labelClass}>Location<select className={fieldClass} value={newsLocation} onChange={(event) => setNewsLocation(event.target.value)}><option value="">Choose a location</option>{LOCATIONS.map((item) => <option key={item}>{item}</option>)}</select></label><label className={labelClass}>Topic (optional)<input className={fieldClass} maxLength={120} value={newsTopic} onChange={(event) => setNewsTopic(event.target.value)} placeholder="AI, software, data careers"/></label><button type="button" onClick={() => void searchNews()} disabled={newsLoading} className="mt-1.5 inline-flex items-center justify-center gap-2 self-end rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"><Search size={15}/>{newsLoading ? 'Searching…' : 'Search news'}</button></div>{newsError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{newsError}</p>}{newsNote && <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900">{newsNote}</p>}{newsResults.length > 0 && <div className="mt-4 grid gap-3 lg:grid-cols-2"><p className="text-xs font-semibold text-slate-500 lg:col-span-2">{newsResults.length} recent suggestions</p>{newsResults.map((candidate) => <article key={candidate.sourceUrl} className="flex gap-3 rounded-xl border border-slate-200 bg-white p-3">{candidate.imageUrl ? <img src={candidate.imageUrl} alt="" className="h-24 w-36 shrink-0 rounded-lg bg-slate-100 object-cover"/> : <div className="grid h-24 w-36 shrink-0 place-items-center rounded-lg bg-slate-100 text-xs text-slate-400">No image</div>}<div className="min-w-0 flex-1"><h3 className="line-clamp-2 text-sm font-bold text-slate-900">{candidate.title}</h3><p className="mt-1 text-xs text-slate-500">{candidate.sourceName}{candidate.publishedAt ? ` · ${new Date(candidate.publishedAt).toLocaleDateString()}` : ''}{candidate.sourceScope === 'global_fallback' ? ' · Global' : ''}</p><p className="mt-2 line-clamp-3 text-xs leading-5 text-slate-700">{candidate.description || candidate.snippet || 'Review the original source and add a summary.'}</p><div className="mt-2 flex flex-wrap gap-3"><a href={candidate.sourceUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">Open article <ExternalLink size={11}/></a><button type="button" onClick={() => useNewsCandidate(candidate)} className="text-xs font-bold text-blue-700 hover:underline">Review &amp; edit</button></div></div></article>)}</div>}<div className="mt-3 flex justify-end"><button type="button" onClick={() => startNewResource('news')} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:border-blue-200 hover:text-blue-700"><Plus size={15}/>Create manually</button></div></div> : <DiscoveryPanel kind={activeCategory === 'events' ? 'events' : 'guides'} onUse={useDiscoveryCandidate} onCreate={() => startNewResource(activeCategory)}/>}
       </section>
 
       <section id="resource-editor" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -387,11 +495,12 @@ export const LearningResourcesPage: React.FC = () => {
         <div className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <label className={`${labelClass} sm:col-span-2 xl:col-span-3`}>Resource title<input className={fieldClass} maxLength={180} value={form.title} onChange={(event) => setField('title', event.target.value)} placeholder="Enter a clear title" /></label>
-            <label className={labelClass}>Category<select className={fieldClass} value={form.category} onChange={(event) => setField('category', event.target.value as Category)}>{CATEGORY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            <label className={labelClass}>Category<select className={fieldClass} value={form.category} onChange={(event) => { const category = event.target.value as Category; setForm((current) => ({ ...current, category, focus: category === 'skills' ? 'skills' : category === 'guides' ? (current.focus === 'interview' ? 'interview' : 'cv') : '' })); }}>{CATEGORY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            {form.category === 'guides' && <label className={labelClass}>Guide focus<select className={fieldClass} value={form.focus || 'cv'} onChange={(event) => setField('focus', event.target.value as Focus)}>{FOCUS_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
 
             <label className={labelClass}>Source or publisher<input className={fieldClass} value={form.sourceName} onChange={(event) => setField('sourceName', event.target.value)} placeholder="APU Career Centre, YouTube channel…" /></label>
             <label className={`${labelClass} sm:col-span-2 xl:col-span-3`}>Short description<textarea className={fieldClass} rows={3} maxLength={5000} value={form.description} onChange={(event) => setField('description', event.target.value)} placeholder="One clear sentence describing the resource." /></label>
-            {form.sourceDescription && <details className="sm:col-span-2 xl:col-span-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><summary className="cursor-pointer font-semibold text-slate-700">Original YouTube description</summary><p className="mt-2 whitespace-pre-line">{form.sourceDescription}</p></details>}
+            {form.sourceDescription && <details className="sm:col-span-2 xl:col-span-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><summary className="cursor-pointer font-semibold text-slate-700">{form.category === 'videos' ? 'Original YouTube description' : 'Text from the source page'}</summary><p className="mt-2 whitespace-pre-line">{form.sourceDescription}</p></details>}
             <label className={`${labelClass} sm:col-span-2 xl:col-span-3`}>Resource link (optional for APU-created resources)<input type="url" className={fieldClass} value={form.sourceUrl} onChange={(event) => setField('sourceUrl', event.target.value)} placeholder="https://…" /></label>
           </div>
 
@@ -425,7 +534,7 @@ export const LearningResourcesPage: React.FC = () => {
       <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4"><label className="relative"><Search size={15} className="absolute left-3 top-3 text-slate-400"/><input value={searchText} onChange={(event) => setSearchText(event.target.value)} className={`${fieldClass} mt-0 pl-9`} placeholder="Search resources"/></label><select className={`${fieldClass} mt-0`} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}><option>All</option><option>Draft</option><option>Pending Review</option><option>Published</option><option>Hidden</option></select><select className={`${fieldClass} mt-0`} value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value as typeof categoryFilter)}><option value="All">All categories</option>{CATEGORY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select><div className="grid grid-cols-2 gap-2"><select className={`${fieldClass} mt-0`} value={programmeFilter} onChange={(event) => setProgrammeFilter(event.target.value)}><option>All programmes</option>{PROGRAMMES.map((item) => <option key={item}>{item}</option>)}</select><select className={`${fieldClass} mt-0`} value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)}><option>All locations</option>{LOCATIONS.map((item) => <option key={item}>{item}</option>)}</select></div></div>
       {loadError ? <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{loadError}<button type="button" onClick={() => void loadResources()} className="ml-2 font-bold underline">Try again</button></div> : loading ? <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">Loading saved resources…</div> : filteredResources.length === 0 ? <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 px-5 py-10 text-center"><BookOpen className="mx-auto h-8 w-8 text-slate-300"/><h3 className="mt-3 font-bold text-slate-800">{resources.length ? 'No resources match these filters' : 'No learning resources yet'}</h3><p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">{resources.length ? 'Change a filter or search term to see other resources.' : 'Create the first resource manually. Nothing has been pre-filled or published.'}</p></div> : <div className="mt-4 grid gap-3 lg:grid-cols-2">{filteredResources.map((resource) => {
         const Icon = CATEGORY_OPTIONS.find((item) => item.value === resource.category)?.icon || BookOpen;
-        return <article key={resource.id} className="overflow-hidden rounded-xl border border-slate-200 transition hover:border-blue-200 hover:shadow-sm">{resource.imageUrl ? <img src={imageSource(resource.imageUrl)} alt={resource.imageAlt || ''} className="h-40 w-full bg-slate-100 object-cover"/> : <div className="grid h-32 place-items-center bg-gradient-to-br from-slate-100 to-blue-50 text-blue-300"><Icon size={32}/></div>}<div className="p-4"><div className="flex items-start justify-between gap-3"><div className="flex min-w-0 items-start gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-700"><Icon size={18}/></span><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-bold text-slate-900">{resource.title}</h3><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${statusStyles[resource.status]}`}>{resource.status}</span></div><p className="mt-1 text-xs font-semibold text-slate-500">{categoryName(resource.category)} · {resource.sourceName || 'Source not stated'}{resource.evergreen ? ' · Evergreen' : ''}</p></div></div><div className="flex shrink-0 gap-2"><button type="button" onClick={() => beginEdit(resource)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Edit</button>{resource.status === 'Draft' && <button type="button" onClick={() => void deleteDraft(resource)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50" aria-label={`Delete draft ${resource.title}`}><Trash2 size={13}/>Delete</button>}</div></div>
+        return <article key={resource.id} className="overflow-hidden rounded-xl border border-slate-200 transition hover:border-blue-200 hover:shadow-sm">{resource.imageUrl ? <img src={imageSource(resource.imageUrl)} alt={resource.imageAlt || ''} className="h-40 w-full bg-slate-100 object-cover"/> : <div className="grid h-32 place-items-center bg-gradient-to-br from-slate-100 to-blue-50 text-blue-300"><Icon size={32}/></div>}<div className="p-4"><div className="flex items-start justify-between gap-3"><div className="flex min-w-0 items-start gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-700"><Icon size={18}/></span><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="font-bold text-slate-900">{resource.title}</h3><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${statusStyles[resource.status]}`}>{resource.status}</span></div><p className="mt-1 text-xs font-semibold text-slate-500">{categoryName(resource.category)}{resource.category === 'guides' && resource.focus ? ` · ${resource.focus === 'cv' ? 'CV' : 'Interview'}` : ''} · {resource.sourceName || 'Source not stated'}{resource.evergreen ? ' · Evergreen' : ''}</p></div></div><div className="flex shrink-0 gap-2"><button type="button" onClick={() => beginEdit(resource)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Edit</button>{resource.status === 'Draft' && <button type="button" onClick={() => void deleteDraft(resource)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50" aria-label={`Delete draft ${resource.title}`}><Trash2 size={13}/>Delete</button>}</div></div>
           {resource.description && <p className="mt-3 line-clamp-2 text-sm leading-5 text-slate-600">{resource.description}</p>}
           <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1.5 text-[11px] text-slate-500"><span className="inline-flex items-center gap-1"><GraduationCap size={12}/>{resource.programmes.join(', ')}</span><span className="inline-flex items-center gap-1"><MapPin size={12}/>{resource.eventType === 'apu_in_person' ? 'At APU campus · Kuala Lumpur' : resource.eventType === 'city_in_person' ? `Off campus · ${resource.eventCity}` : resource.locations.join(', ')}</span>{resource.eventDate && <span className="inline-flex items-center gap-1"><CalendarDays size={12}/>{resource.eventDate}{resource.startTime ? ` · ${resource.startTime}` : ''}</span>}{resource.venueType && <span>{resource.venueType.replace('_', ' ')}{resource.room ? ` · ${resource.room}` : ''}</span>}{resource.venueName && <span>{resource.venueName}</span>}{resource.address && <span>{resource.address}</span>}{resource.onlineUrl && <a className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline" href={resource.onlineUrl} target="_blank" rel="noreferrer">Online details <ExternalLink size={11}/></a>}{resource.sourceUrl && <a className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline" href={resource.sourceUrl} target="_blank" rel="noreferrer">Resource link <ExternalLink size={11}/></a>}</div>
           {resource.skills.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{resource.skills.map((skill) => <span key={skill} className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">{skill}</span>)}</div>}
