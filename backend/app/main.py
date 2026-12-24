@@ -654,7 +654,7 @@ def notify_company_signup(employer_id: str, company_name: str, company_email: st
     return notifications.notify(
         "company_signup",
         f"company_signup:{employer_id}",
-        {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "staff_email": staff_email, "portal_url": portal_url},
+        {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
         fallback=smtp_fallback,
     )
 
