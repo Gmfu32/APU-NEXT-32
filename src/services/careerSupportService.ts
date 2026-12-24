@@ -52,6 +52,7 @@ export interface SupportPerson {
   location: string;
   initials: string;
   skills?: string[];
+  isDemo?: boolean;
 }
 
 export interface SupportDetails {
@@ -95,6 +96,7 @@ export interface SupportBooking {
   createdAt: string;
   updatedAt: string;
   viewerSide: 'requester' | 'recipient' | 'staff';
+  isDemo?: boolean;
   actions: SupportAction[];
 }
 

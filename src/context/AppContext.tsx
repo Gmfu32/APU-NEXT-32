@@ -22,6 +22,7 @@ import { authService } from '../services/authService';
 import { getStrongMatches } from '../services/matching';
 import { API_CONFIG, apiRequest } from '../services/apiClient';
 import { CAREER_WORKSHOPS } from '../data/mentorsAndWorkshops';
+import { clearCachedPageData } from '../services/pageDataCache';
 import { ALUMNI_DIRECTORY, INITIAL_COMMUNITY_POSTS } from '../data/communityAndAlumni';
 import {
   INITIAL_EMPLOYER_APPLICANTS,
@@ -367,6 +368,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logoutToAuthScreen = () => {
     authService.signOut();
+    clearCachedPageData();
     setWorkspaceDataStatus('ready');
     setWorkspaceDataError(null);
     setUser({ id: '', name: '', email: '', role: 'student', subtitle: 'Signed out', initials: 'A', verifiedEmail: false });

@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { DemoTag } from '../common/DemoTag';
 import { CalendarClock, Check, ChevronDown, CircleDot, Clock, MapPin, Search, Video, X } from 'lucide-react';
 import { Badge } from '../common/ui';
 import {
@@ -372,7 +373,7 @@ export const PeerPicker: React.FC<{ selected: SupportPerson | null; onSelect: (p
               >
                 <Avatar person={person} size="sm" />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-slate-900">{person.name}</span>
+                  <span className="block text-sm font-semibold text-slate-900">{person.name}<DemoTag show={person.isDemo} /></span>
                   <span className="block truncate text-xs text-slate-500">{[person.programme, person.location].filter(Boolean).join(' · ') || 'APU student'}</span>
                 </span>
                 {person.skills && person.skills.length > 0 && (

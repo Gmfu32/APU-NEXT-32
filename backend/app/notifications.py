@@ -21,6 +21,17 @@ logger = logging.getLogger(__name__)
 
 EVENT_TYPES = {"company_signup", "company_decision", "strong_match", "session_confirmed"}
 
+# Demo (sample) accounts use addresses on a domain that cannot receive mail, and no
+# email is ever sent to them. "apu-next.demo" is the domain the older seed scripts used.
+DEMO_EMAIL_DOMAIN = "demo.apunext.invalid"
+DEMO_EMAIL_DOMAINS = (DEMO_EMAIL_DOMAIN, "apu-next.demo")
+
+
+def is_demo_email(address: str | None) -> bool:
+    """True for an address on a demo domain (or a subdomain of one)."""
+    domain = str(address or "").strip().lower().rpartition("@")[2]
+    return bool(domain) and any(domain == item or domain.endswith(f".{item}") for item in DEMO_EMAIL_DOMAINS)
+
 
 def post_to_n8n(event_type: str, event_id: str, data: dict[str, Any]) -> str:
     """Send one event to n8n. Returns "sent", "not_configured" or "failed"."""
@@ -46,12 +57,24 @@ def post_to_n8n(event_type: str, event_id: str, data: dict[str, Any]) -> str:
         return "failed"
 
 
-def notify(event_type: str, event_id: str, data: dict[str, Any], fallback: Callable[[], str] | None = None) -> str:
+def notify(
+    event_type: str,
+    event_id: str,
+    data: dict[str, Any],
+    fallback: Callable[[], str] | None = None,
+    recipient_email: str | None = None,
+    recipient_is_demo: bool = False,
+) -> str:
     """Send through n8n, and fall back to the existing SMTP email if n8n is unset or fails.
 
     Returns "n8n" when n8n accepted the event, otherwise the fallback's status
     ("sent", "not_configured" or "failed"), or the n8n status when there is no fallback.
+    Returns "skipped_demo", sending nothing at all, when the event is about a demo
+    (sample) account: neither n8n nor SMTP ever emails one.
     """
+    if recipient_is_demo or is_demo_email(recipient_email):
+        logger.info("Skipped %s: it is about a demo account", event_id)
+        return "skipped_demo"
     status = post_to_n8n(event_type, event_id, data)
     if status == "sent":
         return "n8n"

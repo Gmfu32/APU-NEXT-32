@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DemoTag } from '../../components/common/DemoTag';
 import { ArrowDownUp, ArrowRight, BriefcaseBusiness, CalendarDays, Check, ExternalLink, Heart, MapPin, RotateCcw, Search, X } from 'lucide-react';
 import { Badge, Button, Card, PageHeader, StatePanel, TextField } from '../../components/common/ui';
 import { useApp } from '../../context/AppContext';
@@ -460,7 +461,7 @@ export const OpportunitiesPage: React.FC<OpportunitiesPageProps> = ({ initialTab
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-slate-500">{opportunity.company}</p>
-                      <h2 className="mt-1 text-lg font-bold leading-snug text-slate-900">{opportunity.title}</h2>
+                      <h2 className="mt-1 text-lg font-bold leading-snug text-slate-900">{opportunity.title}<DemoTag show={opportunity.isDemoListing} /></h2>
                     </div>
                     <Badge variant={application ? 'success' : 'brand'} className="shrink-0">
                       {application ? application.status : `${result?.score ?? 0}% match`}
@@ -571,7 +572,7 @@ export const OpportunitiesPage: React.FC<OpportunitiesPageProps> = ({ initialTab
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-blue-700">{selectedOpportunity.company}</p>
-                <h2 id="opportunity-dialog-title" className="mt-1 text-2xl font-extrabold text-slate-900">{selectedOpportunity.title}</h2>
+                <h2 id="opportunity-dialog-title" className="mt-1 text-2xl font-extrabold text-slate-900">{selectedOpportunity.title}<DemoTag show={selectedOpportunity.isDemoListing} /></h2>
                 <p className="mt-2 text-sm text-slate-500">
                   {selectedOpportunity.location} · {selectedOpportunity.duration} · {selectedOpportunity.internshipStartDate || 'Dates TBD'} to {selectedOpportunity.internshipEndDate || 'TBD'}
                 </p>

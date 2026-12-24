@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Download, RefreshCw, Search } from 'lucide-react';
+import { ArrowUpRight, Download, RefreshCw } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { apiRequest } from '../../../services/apiClient';
+import { DASHBOARD_OVERVIEW_KEY, getCachedPageData, setCachedPageData } from '../../../services/pageDataCache';
 import { Button, StatePanel } from '../../../components/common/ui';
 import {
   DashboardFilters, DashboardOverview, EMPTY_FILTERS, NO_COUNTRY, RESOURCE_GROUPS, SOURCES,
@@ -9,7 +10,6 @@ import {
 } from './model';
 import { DateRangeSlicer, FilterChip, MultiSelect } from './Slicers';
 import { WorldMap } from './WorldMap';
-import { StudentPanel } from './StudentPanel';
 import { downloadDashboardReport } from './exportReport';
 
 const REFRESH_MS = 60_000;
@@ -44,29 +44,29 @@ const Legend: React.FC<{ items: Array<{ label: string; colour: string }> }> = ({
   <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">{items.map((item) => <span key={item.label} className="inline-flex items-center gap-1.5"><span className="h-2 w-2 shrink-0 rounded-full" style={{ background: item.colour }} />{item.label}</span>)}</div>
 );
 
-export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => void }> = ({ onOpenStudent }) => {
+export const CareerCentreDashboard: React.FC = () => {
   const { navigate, showToast } = useApp();
-  const [data, setData] = useState<DashboardOverview | null>(null);
+  // Show the last loaded overview at once when coming back, then refresh it behind the page.
+  const cached = getCachedPageData<{ overview: DashboardOverview; at: Date }>(DASHBOARD_OVERVIEW_KEY);
+  const [data, setData] = useState<DashboardOverview | null>(cached?.overview ?? null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cached);
   const [refreshing, setRefreshing] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(cached?.at ?? null);
   const [, setClock] = useState(0);
   const [filters, setFilters] = useState<DashboardFilters>(EMPTY_FILTERS);
-  const [query, setQuery] = useState('');
-  const [visibleRows, setVisibleRows] = useState(10);
-  const [openStudentId, setOpenStudentId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const reportRef = useRef<HTMLDivElement>(null);
-  const directoryRef = useRef<HTMLElement>(null);
 
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
       const { data: overview } = await apiRequest<DashboardOverview>('/admin/dashboard/overview');
+      const at = new Date();
+      setCachedPageData(DASHBOARD_OVERVIEW_KEY, { overview, at });
       setData(overview);
       setError('');
-      setUpdatedAt(new Date());
+      setUpdatedAt(at);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : 'The dashboard could not load';
       if (quiet) showToast(`Could not refresh the dashboard: ${message}`); else setError(message);
@@ -76,7 +76,7 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
     }
   }, [showToast]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(Boolean(getCachedPageData(DASHBOARD_OVERVIEW_KEY))); }, [load]);
   useEffect(() => {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(true); }, REFRESH_MS);
     const tick = window.setInterval(() => setClock((value) => value + 1), 20_000);
@@ -99,7 +99,7 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
     const topLocations = [...countBy(opportunities, (item) => item.location).entries()].filter(([place]) => place !== 'Not stated').sort((a, b) => b[1] - a[1]).slice(0, 5);
     const service = (kind: 'cv_review' | 'mock_interview') => {
       const rows = bookings.filter((item) => item.kind === kind);
-      return { total: rows.filter((item) => item.stage !== 'Closed').length, waiting: rows.filter((item) => item.stage === 'Waiting').length, confirmed: rows.filter((item) => item.stage === 'Confirmed').length, done: rows.filter((item) => item.stage === 'Done').length, peer: rows.filter((item) => item.provider === 'peer').length };
+      return { total: rows.filter((item) => item.stage !== 'Closed').length, waiting: rows.filter((item) => item.stage === 'Waiting').length, confirmed: rows.filter((item) => item.stage === 'Confirmed').length, done: rows.filter((item) => item.stage === 'Done').length, peer: rows.filter((item) => item.provider === 'peer' && item.stage !== 'Closed').length };
     };
     const countries = countBy(studentsForMap.filter((item) => item.homeCountry), (item) => item.homeCountry);
     const resourceRows = RESOURCE_GROUPS.map((group) => {
@@ -126,26 +126,6 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
     };
   }, [data, sliced]);
 
-  const bookingCounts = useMemo(() => {
-    const counts = new Map<string, { cv: number; mock: number }>();
-    (data?.bookings || []).forEach((item) => {
-      [item.studentId, item.recipientId].filter(Boolean).forEach((id) => {
-        const entry = counts.get(id!) || { cv: 0, mock: 0 };
-        if (item.kind === 'cv_review') entry.cv += 1; else entry.mock += 1;
-        counts.set(id!, entry);
-      });
-    });
-    return counts;
-  }, [data]);
-
-  const directory = useMemo(() => {
-    if (!view) return [];
-    const needle = query.trim().toLowerCase();
-    return view.students
-      .filter((student) => !needle || [student.name, student.email, student.id, student.programme, student.homeCountry].some((value) => value.toLowerCase().includes(needle)))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [view, query]);
-
   if (loading && !data) return <StatePanel kind="loading" title="Loading the Career Centre dashboard" description="Counting students, companies, listings, learning resources and Career Support requests." />;
   if (error && !data) return <StatePanel kind="error" title="The dashboard could not load" description={error} action={<Button onClick={() => void load()}>Try again</Button>} />;
   if (!data || !view) return null;
@@ -153,7 +133,6 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
   const toggleCountry = (country: string) => patch({ countries: filters.countries.includes(country) ? filters.countries.filter((item) => item !== country) : [...filters.countries, country] });
   const summary = filterSummary(data, filters);
   const anyFilter = summary.length > 0;
-  const openStudent = openStudentId ? data.students.find((item) => item.id === openStudentId) : null;
   const sourceMax = Math.max(1, ...view.bySource.map((row) => row.total));
   const resourceMax = Math.max(1, ...view.resourceRows.map((row) => row.total));
   const programmeMax = Math.max(1, ...view.programmeRows.map((row) => row.count));
@@ -170,10 +149,10 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
   };
 
   const kpis = [
-    { label: 'Students', value: view.students.length, note: `${view.withCv} with a CV on file`, onClick: () => directoryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
-    { label: 'Employers', value: view.employers.length, note: view.pendingEmployers ? `${view.pendingEmployers} waiting for approval` : 'None waiting for approval', attention: view.pendingEmployers > 0, onClick: () => navigate('adm-company-approvals') },
+    { label: 'Students', value: view.students.length, note: `${view.withCv} with a CV on file`, onClick: () => navigate('adm-students') },
+    { label: 'Employers', value: view.employers.length, note: view.pendingEmployers ? `${view.pendingEmployers} waiting for approval` : 'None waiting for approval', attention: view.pendingEmployers > 0, onClick: () => navigate('adm-companies') },
     { label: 'Internships posted', value: view.opportunities.length, note: `${view.liveListings} live, ${view.waitingListings} waiting for review`, onClick: () => navigate('adm-opportunities-discovery') },
-    { label: 'Match rate', value: `${pct(view.matchedStudents, view.students.length)}%`, note: `${view.matchedStudents} of ${view.students.length} students, ${plural(view.matchPairs, 'match', 'matches')}`, onClick: () => directoryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+    { label: 'Match rate', value: `${pct(view.matchedStudents, view.students.length)}%`, note: `${view.matchedStudents} of ${view.students.length} students, ${plural(view.matchPairs, 'match', 'matches')}`, onClick: () => navigate('adm-students') },
     { label: 'Learning resources', value: view.publishedResources, note: `published, ${view.resources.length - view.publishedResources} not yet`, onClick: () => navigate('adm-learning-resources') },
   ];
 
@@ -288,35 +267,7 @@ export const CareerCentreDashboard: React.FC<{ onOpenStudent: (id: string) => vo
       </div>
     </div>
 
-    <section ref={directoryRef} className="scroll-mt-20 rounded-2xl border border-slate-200 bg-white">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-        <div><h3 className="font-semibold text-slate-900">Students</h3><p className="mt-0.5 text-sm text-slate-500">{directory.length === view.students.length ? plural(view.students.length, 'student') : `${directory.length} of ${view.students.length} students`}. Click a student to see their profile.</p></div>
-        <label className="relative w-full sm:w-80"><Search size={15} className="absolute left-3 top-2.5 text-slate-400" aria-hidden="true" /><input value={query} onChange={(event) => { setQuery(event.target.value); setVisibleRows(10); }} placeholder="Search by name, email, student ID or country" aria-label="Search students" className="h-9 w-full rounded-lg border border-slate-300 pl-9 pr-3 text-sm outline-none focus:border-blue-500" /></label>
-      </header>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] text-left text-sm">
-          <thead className="text-xs text-slate-500"><tr className="border-b border-slate-100"><th className="px-5 py-2.5 font-medium">Student</th><th className="px-3 py-2.5 font-medium">Programme</th><th className="px-3 py-2.5 font-medium">Home country</th><th className="px-3 py-2.5 text-right font-medium">Matches</th><th className="px-3 py-2.5 text-right font-medium">CV reviews</th><th className="px-5 py-2.5 text-right font-medium">Mock interviews</th></tr></thead>
-          <tbody>
-            {directory.slice(0, visibleRows).map((student) => {
-              const counts = bookingCounts.get(student.id) || { cv: 0, mock: 0 };
-              return <tr key={student.id} onClick={() => setOpenStudentId(student.id)} className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50">
-                <td className="px-5 py-3"><button type="button" onClick={(event) => { event.stopPropagation(); setOpenStudentId(student.id); }} className="text-left"><span className="block font-medium text-slate-900">{student.name}</span><span className="block text-xs text-slate-500">{student.email}</span></button></td>
-                <td className="px-3 py-3 text-slate-700">{shortProgramme(student.programme)}</td>
-                <td className="px-3 py-3 text-slate-700">{student.homeCountry || <span className="text-slate-400">Not set</span>}</td>
-                <td className="px-3 py-3 text-right tabular-nums text-slate-900">{student.matchCount}</td>
-                <td className="px-3 py-3 text-right tabular-nums text-slate-900">{counts.cv}</td>
-                <td className="px-5 py-3 text-right tabular-nums text-slate-900">{counts.mock}</td>
-              </tr>;
-            })}
-            {directory.length === 0 && <tr><td colSpan={6} className="px-5 py-8 text-center text-sm text-slate-500">{query ? `No student matches "${query}".` : 'No students in this view.'}</td></tr>}
-          </tbody>
-        </table>
-      </div>
-      {directory.length > visibleRows && <div className="border-t border-slate-100 px-5 py-3"><button type="button" onClick={() => setVisibleRows((count) => count + 20)} className="text-sm font-medium text-blue-700 hover:text-blue-900">Show {Math.min(20, directory.length - visibleRows)} more</button></div>}
-    </section>
-
     {data.hasSampleData && <p className="pt-2 text-center text-xs text-slate-400">Sample data</p>}
 
-    {openStudent && <StudentPanel student={openStudent} bookings={data.bookings} onClose={() => setOpenStudentId(null)} onOpenFull={() => { setOpenStudentId(null); onOpenStudent(openStudent.id); }} />}
   </div>;
 };

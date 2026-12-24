@@ -11,17 +11,18 @@ export interface MatchResult {
 // Lightweight NLP normalization: canonicalize common CV/listing variants and
 // compare skill phrases against profile text. This is explainable keyword matching,
 // not a probability or a hosted AI model.
+// Keep this file in step with match_score() in backend/app/main.py: the server stores
+// the matches the Career Centre counts, and this copy shows the same ones to students.
 const aliasGroups: Record<string, string[]> = {
-  javascript: ['js', 'javascript', 'ecmascript'], react: ['react', 'reactjs', 'react.js'],
-  'node.js': ['node', 'nodejs', 'node.js', 'node js'], python: ['py', 'python'],
+  javascript: ['javascript', 'js', 'ecmascript'], react: ['react', 'reactjs', 'react.js'],
+  python: ['python', 'py'], 'node.js': ['node.js', 'nodejs', 'node js'],
   sql: ['sql', 'mysql', 'postgresql', 'postgres', 'sqlite'],
   'power bi': ['power bi', 'powerbi', 'microsoft power bi'],
   excel: ['excel', 'ms excel', 'microsoft excel', 'spreadsheet'],
   'machine learning': ['machine learning', 'ml', 'scikit-learn', 'scikit learn', 'sklearn'],
   'data analysis': ['data analysis', 'data analytics', 'analytics', 'data analyst'],
-  'c++': ['c++', 'c plus plus'], 'c#': ['c#', 'c sharp'],
-  'ui/ux': ['ui ux', 'ui/ux', 'user experience', 'user interface'],
   communication: ['communication', 'presentation', 'public speaking'],
+  'ui ux': ['ui ux', 'ui/ux', 'user experience', 'user interface'],
 };
 const normalize = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9+#./\s-]/g, ' ').replace(/[./-]+/g, ' ').replace(/\s+/g, ' ').trim();
 const canonical = (value: string) => {
@@ -31,9 +32,9 @@ const canonical = (value: string) => {
 const date = (value?: string) => value ? new Date(`${value.slice(0, 10)}T00:00:00`).getTime() : NaN;
 const eligible = (profile: StudentProfile, opportunity: Opportunity) => {
   const targets = [opportunity.degreeTarget, ...(opportunity.eligibleMajors || [])].map(normalize).filter(Boolean);
-  if (!targets.length || targets.some((target) => /all (program|programme|discipline)|any (program|programme)|related discipline/.test(target))) return true;
+  if (!targets.length || targets.some((target) => /all program|any programme|related discipline/.test(target))) return true;
   const program = normalize(`${profile.degree} ${profile.major}`);
-  return targets.some((target) => program.includes(target) || target.includes(program) || target.split(' ').some((word) => word.length > 3 && program.includes(word)));
+  return Boolean(program) && targets.some((target) => program.includes(target) || target.includes(program) || target.split(' ').some((word) => word.length > 3 && program.includes(word)));
 };
 
 export function scoreOpportunity(profile: StudentProfile, opportunity: Opportunity): MatchResult | null {
@@ -47,7 +48,7 @@ export function scoreOpportunity(profile: StudentProfile, opportunity: Opportuni
     ...profile.workExperience.flatMap((item) => [item.role, item.summary, item.organization])].join(' ');
   const required = [...new Set(opportunity.skills.map(canonical).filter(Boolean))];
   const candidateTerms = new Set([...profile.skills, ...profile.careerInterests].map(canonical));
-  const matchedSkills = required.filter((skill) => candidateTerms.has(skill) || normalize(profileText).includes(skill));
+  const matchedSkills = required.filter((skill) => candidateTerms.has(skill) || normalize(profileText).includes(normalize(skill)));
   const missingSkills = required.filter((skill) => !matchedSkills.includes(skill));
 
   // One relevant required keyword is enough to be considered; multiple keywords

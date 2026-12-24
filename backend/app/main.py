@@ -12,12 +12,14 @@ import smtplib
 import re
 import secrets
 import ssl
+import unicodedata
 import uuid
 from urllib import error as urllib_error
 from urllib.parse import urlencode, urlparse
 from urllib import request as urllib_request
 from email.message import EmailMessage
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -156,6 +158,7 @@ class ApprovalEvent(Base):
     action: Mapped[str] = mapped_column(String(30))
     actor: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class WebSearchRun(Base):
@@ -270,6 +273,7 @@ class InternshipReport(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class InternshipReportFile(Base):
@@ -282,6 +286,7 @@ class InternshipReportFile(Base):
     status: Mapped[str] = mapped_column(String(30), default="Draft")
     reviewer_comment: Mapped[str] = mapped_column(Text, default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class CommunityPost(Base):
@@ -293,6 +298,7 @@ class CommunityPost(Base):
     likes: Mapped[int] = mapped_column(Integer, default=0)
     replies: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class CommunityMessage(Base):
@@ -303,6 +309,7 @@ class CommunityMessage(Base):
     body: Mapped[str] = mapped_column(Text)
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
 
 
 class ProfilePayload(BaseModel):
@@ -523,6 +530,8 @@ def b64(value: bytes) -> str:
 def send_email(to_email: str, subject: str, body: str, reply_to: str | None = None, attachment_path: str | None = None) -> str:
     host, username, password = os.getenv("SMTP_HOST", "smtp.gmail.com"), os.getenv("SMTP_USERNAME", ""), os.getenv("SMTP_PASSWORD", "")
     sender = os.getenv("EMAIL_FROM", username)
+    if notifications.is_demo_email(to_email):
+        return "skipped_demo"  # demo accounts never get email
     if not (host and username and password and sender):
         return "not_configured"
     message = EmailMessage()
@@ -588,6 +597,46 @@ def account_result(account: Account) -> dict[str, Any]:
     return {"token": issue_token(account), "user": {"id": account.id, "name": account.name, "email": account.email, "role": account.role, "subtitle": {"student": "Student", "admin": "Career Centre", "employer": "Employer"}[account.role], "initials": "".join(part[0] for part in account.name.split()[:2]).upper(), "verifiedEmail": False}, "approvalStatus": account.approval_status}
 
 
+MATCH_SKILL_ALIASES = {
+    "javascript": ["javascript", "js", "ecmascript"], "react": ["react", "reactjs", "react.js"],
+    "python": ["python", "py"], "node.js": ["node.js", "nodejs", "node js"],
+    "sql": ["sql", "mysql", "postgresql", "postgres", "sqlite"],
+    "power bi": ["power bi", "powerbi", "microsoft power bi"], "excel": ["excel", "ms excel", "microsoft excel", "spreadsheet"],
+    "machine learning": ["machine learning", "ml", "scikit-learn", "scikit learn", "sklearn"],
+    "data analysis": ["data analysis", "data analytics", "analytics", "data analyst"],
+    "communication": ["communication", "presentation", "public speaking"],
+    "ui ux": ["ui ux", "ui/ux", "user experience", "user interface"],
+}
+_NON_WORD = re.compile(r"[^a-z0-9+#./\s-]")
+_JOINERS = re.compile(r"[./-]+")
+_SPACES = re.compile(r"\s+")
+
+
+@lru_cache(maxsize=65536)
+def _norm_text(text: str) -> str:
+    # Same steps as normalize() in src/services/matching.ts, accents included.
+    text = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
+    text = _NON_WORD.sub(" ", text)
+    text = _JOINERS.sub(" ", text)
+    return _SPACES.sub(" ", text).strip()
+
+
+def norm(value: Any) -> str:
+    return _norm_text(str(value))
+
+
+# The first alias key whose normalised aliases include a given text, as canonical() checked in order.
+_ALIAS_KEY_BY_TEXT: dict[str, str] = {}
+for _key, _values in MATCH_SKILL_ALIASES.items():
+    for _alias in _values:
+        _ALIAS_KEY_BY_TEXT.setdefault(norm(_alias), _key)
+
+
+def canonical(value: Any) -> str:
+    text = norm(value)
+    return _ALIAS_KEY_BY_TEXT.get(text, text)
+
+
 def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] | None:
     if opp.get("approvalStatus") not in (None, "Approved") or profile.get("openToMatches") is False:
         return None
@@ -596,27 +645,6 @@ def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] 
             return None
     except ValueError:
         pass
-
-    aliases = {
-        "javascript": ["javascript", "js", "ecmascript"], "react": ["react", "reactjs", "react.js"],
-        "python": ["python", "py"], "node.js": ["node.js", "nodejs", "node js"],
-        "sql": ["sql", "mysql", "postgresql", "postgres", "sqlite"],
-        "power bi": ["power bi", "powerbi", "microsoft power bi"], "excel": ["excel", "ms excel", "microsoft excel", "spreadsheet"],
-        "machine learning": ["machine learning", "ml", "scikit-learn", "scikit learn", "sklearn"],
-        "data analysis": ["data analysis", "data analytics", "analytics", "data analyst"],
-        "communication": ["communication", "presentation", "public speaking"],
-        "ui ux": ["ui ux", "ui/ux", "user experience", "user interface"],
-    }
-    def norm(value: Any) -> str:
-        text = re.sub(r"[^a-z0-9+#./\s-]", " ", str(value).lower())
-        text = re.sub(r"[./-]+", " ", text)
-        return re.sub(r"\s+", " ", text).strip()
-    def canonical(value: Any) -> str:
-        text = norm(value)
-        for key, values in aliases.items():
-            if text in [norm(alias) for alias in values]:
-                return key
-        return text
 
     student_text = " ".join([
         str(profile.get("bio", "")), *map(str, profile.get("skills", [])), *map(str, profile.get("careerInterests", [])),
@@ -629,7 +657,8 @@ def match_score(profile: dict[str, Any], opp: dict[str, Any]) -> dict[str, Any] 
     matched = [skill for skill in required if skill in profile_skills or norm(skill) in skill_text]
     missing = [skill for skill in required if skill not in matched]
     coverage = len(matched) / len(required) if required else 0
-    skills_score = round(35 + 35 * coverage) if required and matched else (25 if not required else 0)
+    # Round halves up, like Math.round in the browser, so both show the same score.
+    skills_score = int(35 + 35 * coverage + 0.5) if required and matched else (25 if not required else 0)
 
     targets = [norm(opp.get("degreeTarget", "")), *[norm(item) for item in opp.get("eligibleMajors", [])]]
     targets = [value for value in targets if value]
@@ -688,10 +717,11 @@ def notify_company_signup(employer_id: str, company_name: str, company_email: st
         f"company_signup:{employer_id}",
         {"company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
         fallback=smtp_fallback,
+        recipient_is_demo=notifications.is_demo_email(company_email),
     )
 
 
-def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str) -> str:
+def notify_company_decision(employer_id: str, decision: str, company_name: str, company_email: str, contact_name: str, recipient_is_demo: bool = False) -> str:
     portal_url = app_base_url()
     if decision == "approved":
         subject, body = "APU NEXT | Your employer account is approved", f"Hi {contact_name},\n\nGood news: the APU Career Centre has approved {company_name} on APU NEXT. You can sign in now and post your internships: {portal_url}\n\nAPU Career Centre"
@@ -702,16 +732,20 @@ def notify_company_decision(employer_id: str, decision: str, company_name: str, 
         f"company_decision:{employer_id}:{decision}",
         {"decision": decision, "company_name": company_name, "company_email": company_email, "contact_name": contact_name, "portal_url": portal_url},
         fallback=lambda: send_email(company_email, subject, body),
+        recipient_email=company_email,
+        recipient_is_demo=recipient_is_demo,
     )
 
 
-def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None) -> str:
+def notify_session_confirmed(booking_id: str, student_name: str, student_email: str, session_type: str, scheduled_at: datetime | None, recipient_is_demo: bool = False) -> str:
     session_date, session_time = notifications.local_date_time(scheduled_at)
     return notifications.notify(
         "session_confirmed",
         f"session_confirmed:{booking_id}:{scheduled_at.isoformat() if scheduled_at else ''}",
         {"student_name": student_name, "student_email": student_email, "session_type": session_type, "session_date": session_date, "session_time": session_time},
         fallback=lambda: send_email(student_email, f"APU NEXT | Your Career Support session is confirmed: {session_date} at {session_time}", f"Hi {student_name},\n\nYour Career Support session is confirmed.\n\nSession: {session_type}\nDate: {session_date}\nTime: {session_time}\n\nYou can see it under My Requests in APU NEXT. If you can no longer make it, please let the Career Centre know.\n\nAPU Career Centre"),
+        recipient_email=student_email,
+        recipient_is_demo=recipient_is_demo,
     )
 
 
@@ -722,11 +756,14 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     account = db.get(Account, student_id)
     if not account:
         return "no_account"
+    if account.is_demo or notifications.is_demo_email(account.email):
+        return "skipped_demo"  # demo students match like real ones but are never emailed
     link = f"{app_base_url()}/?page=opportunities&opportunity={opportunity.get('id')}"
     status = notifications.notify(
         "strong_match",
         event_id,
         {"student_name": account.name, "student_email": account.email, "internship_title": opportunity.get("title", "Internship"), "company_name": opportunity.get("company", "the listed company"), "match_score": score, "portal_url": link},
+        recipient_email=account.email,
         fallback=lambda: send_email(account.email, f"APU NEXT | Strong internship match: {opportunity.get('title', 'Opportunity')}", f"Hi {account.name},\n\nAn approved internship opportunity has a {score}% profile fit.\n\n{opportunity.get('title', 'Internship')} at {opportunity.get('company', 'the listed company')}\nOpen your APU NEXT matches: {link}\n\nReview the listing and apply directly through the company’s official page. This is a profile relevance suggestion, not a guarantee of selection."),
     )
     if status in ("sent", "n8n"):
@@ -734,34 +771,78 @@ def notify_student_match(db: Session, student_id: str, opportunity: dict[str, An
     return status
 
 
-def recompute(db: Session, student_id: str) -> None:
+NO_MATCH_COMPONENTS = {"skills": 0, "programme": 0, "location": 0, "timing": 0}
+
+
+def _set_match(row: "Match", score: int, components: dict[str, Any], reasons: list[str]) -> None:
+    # Only touch a row whose values change, so an unchanged match writes nothing.
+    if row.score != score:
+        row.score = score
+    if row.components != components:
+        row.components = components
+    if row.reasons != reasons:
+        row.reasons = reasons
+
+
+def recompute(db: Session, student_id: str, approved: list["OpportunityRecord"] | None = None, existing_rows: list["Match"] | None = None) -> None:
     student = db.get(Student, student_id)
     if not student:
         return
-    existing = {row.opportunity_id: row for row in db.scalars(select(Match).where(Match.student_id == student_id)).all()}
+    if existing_rows is None:
+        existing_rows = db.scalars(select(Match).where(Match.student_id == student_id)).all()
+    existing = {row.opportunity_id: row for row in existing_rows}
+    if approved is None:
+        approved = db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all()
     approved_ids: set[str] = set()
-    for opp in db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all():
+    for opp in approved:
         approved_ids.add(opp.id)
         result = match_score(student.data, opp.data)
         row = existing.get(opp.id)
         if result and result["score"] >= 80:
             if row is None:
-                row = Match(id=f"{student_id}:{opp.id}", student_id=student_id, opportunity_id=opp.id, response=None)
+                row = Match(id=f"{student_id}:{opp.id}", student_id=student_id, opportunity_id=opp.id, response=None, is_demo=bool(student.is_demo or opp.is_demo))
                 db.add(row)
-            row.score, row.components, row.reasons = result["score"], result["components"], result["reasons"]
+                existing[opp.id] = row
+            _set_match(row, result["score"], result["components"], result["reasons"])
         elif row:
-            row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["No longer meets current matching criteria"]
+            _set_match(row, 0, dict(NO_MATCH_COMPONENTS), ["No longer meets current matching criteria"])
     for opportunity_id, row in existing.items():
         if opportunity_id not in approved_ids:
-            row.score, row.components, row.reasons = 0, {"skills": 0, "programme": 0, "location": 0, "timing": 0}, ["Opportunity is no longer published"]
+            _set_match(row, 0, dict(NO_MATCH_COMPONENTS), ["Opportunity is no longer published"])
 
 
-DEMO_FLAG_TABLES = ("accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources")
+def refresh_all_matches(db: Session) -> None:
+    """Work out every student's matches again, as a student's own Matches page does.
+
+    Staff pages count matches from the stored rows; refreshing them first means a
+    listing whose deadline passed, or a profile that changed, gives the same count
+    on the staff pages as on the student's own pages. Students, listings and
+    matches are each read once, and only changed rows are written.
+    """
+    students = db.scalars(select(Student)).all()
+    approved = db.scalars(select(OpportunityRecord).where(OpportunityRecord.status == "Approved")).all()
+    rows_by_student: dict[str, list[Match]] = {}
+    for row in db.scalars(select(Match)).all():
+        rows_by_student.setdefault(row.student_id, []).append(row)
+    for student in students:
+        recompute(db, student.id, approved, rows_by_student.get(student.id, []))
+    db.flush()
+
+
+DEMO_FLAG_TABLES = (
+    "accounts", "students", "opportunities", "matches", "student_applications", "career_support_slots", "career_support_bookings", "learning_resources",
+    "approval_history", "internship_reports", "internship_report_files", "community_posts", "community_messages",
+)
 
 
 @app.on_event("startup")
 def initialize_database() -> None:
     refresh_careerjet_ip_status()
+    ensure_database_columns()
+
+
+def ensure_database_columns() -> None:
+    """Create missing tables and, on SQLite, add columns older local databases lack."""
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
         columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(students)").fetchall()} if DATABASE_URL.startswith("sqlite") else set()
@@ -876,14 +957,14 @@ def get_employer_profile(account: Account = Depends(require_role("employer"))) -
         "website": "",
         "description": "",
     }
-    return {**profile, "approvalStatus": account.approval_status, "createdAt": account.created_at.isoformat()}
+    return {**profile, "approvalStatus": account.approval_status, "createdAt": account.created_at.isoformat(), "isDemo": bool(account.is_demo)}
 
 
 @app.get("/api/v1/admin/employers/pending")
 def list_pending_employers(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
     with Session(engine) as db:
         employers = db.scalars(select(Account).where(Account.role == "employer", Account.approval_status == "Pending").order_by(Account.created_at)).all()
-        return [{"id": item.id, "companyName": item.name, "email": item.email, "profile": item.employer_profile or {}, "createdAt": item.created_at.isoformat()} for item in employers]
+        return [{"id": item.id, "companyName": item.name, "email": item.email, "profile": item.employer_profile or {}, "createdAt": item.created_at.isoformat(), "isDemo": bool(item.is_demo)} for item in employers]
 
 
 @app.get("/api/v1/admin/employers")
@@ -899,6 +980,7 @@ def list_employers(account: Account = Depends(require_role("admin"))) -> list[di
                 "profile": item.employer_profile or {},
                 "approvalStatus": item.approval_status,
                 "createdAt": item.created_at.isoformat(),
+                "isDemo": bool(item.is_demo),
                 "listings": [
                     opportunity.data
                     for opportunity in opportunities
@@ -929,6 +1011,7 @@ def get_admin_employer_detail(employer_id: str, account: Account = Depends(requi
             "createdAt": employer.created_at.isoformat(),
             "approvalReviewedAt": None,
             "reviewNotes": None,
+            "isDemo": bool(employer.is_demo),
             "listings": listings,
         }
 
@@ -943,7 +1026,7 @@ def decide_employer(employer_id: str, payload: EmployerDecisionPayload, account:
         employer.approval_status = "Approved" if payload.decision == "approve" else "Rejected"
         db.commit()
         if employer.approval_status != previous_status:
-            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name)
+            run_later(background_tasks, notify_company_decision, employer.id, employer.approval_status.lower(), employer_company_name(employer), employer.email, employer.name, bool(employer.is_demo))
         return {"id": employer.id, "approvalStatus": employer.approval_status}
 
 
@@ -1234,7 +1317,8 @@ def internship_report_result(db: Session, report: InternshipReport, student: Acc
         "updatedAt": report.updated_at.isoformat(),
         "submittedAt": report.submitted_at.isoformat() if report.submitted_at else None,
         "reviewedAt": report.reviewed_at.isoformat() if report.reviewed_at else None,
-        "files": [{"id": item.id, "requirementId": item.requirement_id, "fileName": item.file_name, "uploadedAt": item.uploaded_at.isoformat(), "status": item.status, "reviewerComment": item.reviewer_comment} for item in files],
+        "files": [{"id": item.id, "requirementId": item.requirement_id, "fileName": item.file_name, "uploadedAt": item.uploaded_at.isoformat(), "status": item.status, "reviewerComment": item.reviewer_comment, "isDemo": bool(item.is_demo)} for item in files],
+        "isDemo": bool(report.is_demo),
     }
 
 
@@ -1404,6 +1488,7 @@ def get_admin_student_detail(student_id: str, account: Account = Depends(require
                 "email": student_account.email,
                 "createdAt": student_account.created_at.isoformat(),
                 "status": "Active",
+                "isDemo": bool(student_account.is_demo),
             },
             "profile": {
                 **student.data,
@@ -2101,6 +2186,7 @@ def _booking_result(db: Session, booking: CareerSupportBooking, viewer_side: str
         "createdAt": career_support.iso_utc(booking.created_at),
         "updatedAt": career_support.iso_utc(booking.updated_at),
         "viewerSide": viewer_side,
+        "isDemo": bool(booking.is_demo),
         "actions": career_support.available_actions(booking.status, str(data.get("awaiting") or ""), booking.provider, viewer_side),
     }
 
@@ -2132,6 +2218,7 @@ def search_support_peers(q: str = Query("", max_length=80), account: Account = D
             summary.pop("email", None)
             student = db.get(Student, row.id)
             summary["skills"] = [str(skill) for skill in (student.data.get("skills") or [])[:3]] if student else []
+            summary["isDemo"] = bool(row.is_demo)
             peers.append(summary)
         return peers
 
@@ -2250,7 +2337,7 @@ def _act_on_booking(booking_id: str, payload: CareerSupportActionPayload, accoun
         if side == "staff" and payload.action == "accept" and booking.status == "accepted":
             student = db.get(Account, booking.requester_id)
             if student:
-                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at)
+                run_later(background_tasks, notify_session_confirmed, booking.id, student.name, student.email, career_support.SERVICE_LABELS.get(booking.kind, "Career Support session"), booking.scheduled_at, bool(student.is_demo))
         return _booking_result(db, booking, side)
 
 
@@ -3052,7 +3139,7 @@ def create_opportunity(payload: OpportunityPayload, account: Account = Depends(r
         for student in db.scalars(select(Student)).all():
             result = match_score(student.data, data)
             if result and result["score"] >= 80:
-                db.merge(Match(id=f"{student.id}:{data['id']}", student_id=student.id, opportunity_id=data["id"], score=result["score"], components=result["components"], reasons=result["reasons"]))
+                db.merge(Match(id=f"{student.id}:{data['id']}", student_id=student.id, opportunity_id=data["id"], score=result["score"], components=result["components"], reasons=result["reasons"], is_demo=bool(student.is_demo)))
                 matched.append({"studentId": student.id, **result})
                 notify_student_match(db, student.id, data, result["score"])
         db.commit()
@@ -3104,8 +3191,10 @@ def employer_applications(opportunity_id: str, account: Account = Depends(requir
                 "appliedAt": application.applied_at.isoformat(),
                 "resumeShared": application.cv_share_consent,
                 "resumeAvailable": bool(application.cv_share_consent and student.cv_file_path and Path(student.cv_file_path).is_file()),
+                "isDemo": bool(application.is_demo or student_account.is_demo),
                 "student": {
                     "name": student_account.name,
+                    "isDemo": bool(student_account.is_demo),
                     "degree": profile.get("degree", ""),
                     "major": profile.get("major", ""),
                     "yearOfStudy": profile.get("yearOfStudy", ""),
@@ -3158,11 +3247,16 @@ def pending_employer_opportunities(account: Account = Depends(require_role("admi
 @app.get("/api/v1/admin/opportunities/summary")
 def admin_summary(account: Account = Depends(require_role("admin"))) -> list[dict[str, Any]]:
     with Session(engine) as db:
+        refresh_all_matches(db)
+        db.commit()
+        strong_by_opportunity: dict[str, list[Match]] = {}
+        for match in db.scalars(select(Match).where(Match.score >= 80)).all():
+            strong_by_opportunity.setdefault(match.opportunity_id, []).append(match)
         result = []
         for opp in db.scalars(select(OpportunityRecord)).all():
             if opp.status != "Approved":
                 continue
-            matches = db.scalars(select(Match).where(Match.opportunity_id == opp.id, Match.score >= 80)).all()
+            matches = strong_by_opportunity.get(opp.id, [])
             details = []
             for row in matches:
                 student = db.get(Student, row.student_id)
@@ -3170,7 +3264,8 @@ def admin_summary(account: Account = Depends(require_role("admin"))) -> list[dic
                     skills = {str(value).lower() for value in student.data.get("skills", [])}
                     matched_skills = [value for value in opp.data.get("skills", []) if str(value).lower() in skills]
                     details.append({"studentId": student.id, "studentName": student.data.get("name", student.id), "programme": f"{student.data.get('degree', '')} · {student.data.get('major', '')}", "matchedSkills": matched_skills, "score": row.score, "components": row.components, "reasons": row.reasons, "response": row.response})
-            result.append({"opportunity": opp.data, "strongMatches": len(matches), "interested": sum(x.response == "interested" for x in matches), "passed": sum(x.response == "passed" for x in matches), "matches": details})
+            # Count only the matches listed, so the number and the list always agree.
+            result.append({"opportunity": opp.data, "strongMatches": len(details), "interested": sum(x["response"] == "interested" for x in details), "passed": sum(x["response"] == "passed" for x in details), "matches": details})
         return result
 
 
@@ -3193,6 +3288,7 @@ def admin_opportunity_detail(opportunity_id: str, account: Account = Depends(req
                     "applicationId": application.id,
                     "studentId": student_account.id,
                     "name": student_account.name,
+                    "isDemo": bool(application.is_demo or student_account.is_demo),
                     "status": application.status,
                     "appliedAt": application.applied_at.isoformat(),
                     "resumeShared": application.cv_share_consent,
@@ -3208,7 +3304,7 @@ def admin_opportunity_detail(opportunity_id: str, account: Account = Depends(req
                 "profile": employer.employer_profile or {},
                 "approvalStatus": employer.approval_status,
             } if employer else None),
-            "applicationCount": len(applications),
+            "applicationCount": len(applicant_rows),
             "applicants": applicant_rows,
             "approvalHistory": [{"action": event.action, "actor": event.actor, "createdAt": event.created_at.isoformat()} for event in events],
         }
@@ -3229,7 +3325,7 @@ def decide_employer_opportunity(opportunity_id: str, payload: OpportunityDecisio
             for student in db.scalars(select(Student)).all():
                 result = match_score(student.data, item.data)
                 if result and result["score"] >= 80:
-                    db.merge(Match(id=f"{student.id}:{item.id}", student_id=student.id, opportunity_id=item.id, score=result["score"], components=result["components"], reasons=result["reasons"]))
+                    db.merge(Match(id=f"{student.id}:{item.id}", student_id=student.id, opportunity_id=item.id, score=result["score"], components=result["components"], reasons=result["reasons"], is_demo=bool(student.is_demo or item.is_demo)))
                     matched.append({"studentId": student.id, "score": result["score"]})
                     notify_student_match(db, student.id, item.data, result["score"])
         db.commit()
@@ -3371,8 +3467,10 @@ LEARNING_PROGRAMMES = (
     "Artificial Intelligence",
     "Information Technology",
     "Data Science/Analytics",
+    "Cyber Security",
+    "Accounting & Finance (FinTech)",
 )
-LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai")
+LEARNING_LOCATIONS = ("Kuala Lumpur", "Singapore", "Riyadh", "Dubai", "Doha", "Jakarta")
 LEARNING_CATEGORIES = ("videos", "news", "events", "guides", "skills")
 LEARNING_EVENT_TYPES = ("apu_in_person", "city_in_person", "online_live", "online_self_paced")
 LEARNING_APU_VENUE_TYPES = ("auditorium", "classroom", "computer_lab", "other")
@@ -3470,6 +3568,7 @@ def _learning_resource_result(item: LearningResource) -> dict[str, Any]:
         "createdBy": item.created_by,
         "createdAt": item.created_at.isoformat(),
         "updatedAt": item.updated_at.isoformat(),
+        "isDemo": bool(item.is_demo),
         **item.data,
     }
 
@@ -3627,6 +3726,14 @@ def discover_news_learning_resources(
         "Dubai": ("United Arab Emirates", (
             "digitaldubai.ae", "ai.gov.ae", "wam.ae", "dubaifuture.ae", "u.ae", "mohre.gov.ae",
             "thenationalnews.com", "gulfnews.com", "arabianbusiness.com", "magnitt.com",
+        )),
+        "Doha": ("Qatar", (
+            "mcit.gov.qa", "qstp.org.qa", "qna.org.qa", "qf.org.qa",
+            "thepeninsulaqatar.com", "gulf-times.com", "dohanews.co", "magnitt.com",
+        )),
+        "Jakarta": ("Indonesia", (
+            "komdigi.go.id", "antaranews.com", "thejakartapost.com", "dailysocial.id",
+            "techinasia.com", "e27.co",
         )),
     }
     country, country_domains = location_config[payload.location]
@@ -4010,7 +4117,7 @@ def student_learning_resources(account: Account = Depends(require_role("student"
         ).all()
         # Dated events drop off the student feed after their last day; staff still see them.
         return [
-            {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), **item.data}
+            {"id": item.id, "status": item.status, "updatedAt": item.updated_at.isoformat(), "isDemo": bool(item.is_demo), **item.data}
             for item in items
             if not learning_discovery.event_has_ended(item.data)
         ]
@@ -4045,6 +4152,8 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
     filters, so one request feeds every number on the page. Read only.
     """
     with Session(engine) as db:
+        refresh_all_matches(db)
+        db.commit()
         accounts = {item.id: item for item in db.scalars(select(Account)).all()}
         students = db.scalars(select(Student)).all()
         opportunity_rows = db.scalars(select(OpportunityRecord)).all()
@@ -4083,6 +4192,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "scheduledAt": _iso(booking.scheduled_at),
                 "createdAt": _iso(booking.created_at),
                 "interviewType": str((booking.data or {}).get("details", {}).get("interviewType") or ""),
+                "isDemo": bool(booking.is_demo),
             })
 
         student_rows = []
@@ -4107,9 +4217,10 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "hasCv": bool(student.cv_file_name or profile.get("cvFileName")),
                 "openToMatches": profile.get("openToMatches") is not False,
                 "createdAt": _iso(owner.created_at if owner else student.updated_at),
-                "matches": matches[:20],
+                "matches": matches,
                 "matchCount": len(matches),
                 "applicationCount": applications_by_student.get(student.id, 0),
+                "isDemo": bool(student.is_demo or (owner is not None and owner.is_demo)),
             })
 
         employer_rows = [
@@ -4119,6 +4230,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "status": item.approval_status,
                 "location": dashboard.location_label((item.employer_profile or {}).get("location")),
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in accounts.values() if item.role == "employer"
         ]
@@ -4133,6 +4245,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "location": dashboard.location_label(item.data.get("location")),
                 "programmes": [str(value) for value in (item.data.get("eligibleMajors") or [])][:8],
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in opportunity_rows
         ]
@@ -4147,6 +4260,7 @@ def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) 
                 "locations": [str(value) for value in (item.data.get("locations") or [])],
                 "programmes": [str(value) for value in (item.data.get("programmes") or [])],
                 "createdAt": _iso(item.created_at),
+                "isDemo": bool(item.is_demo),
             }
             for item in resources
         ]

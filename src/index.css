@@ -439,12 +439,12 @@
   }
 
   .portal-navigation__logo {
-    width: 2rem;
+    width: auto;
     height: 2rem;
   }
 
   .portal-navigation__brand-name {
-    font-size: 0.75rem;
+    font-size: 0.625rem;
   }
 
   .portal-navigation__tools {

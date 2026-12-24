@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { DemoTag } from '../../components/common/DemoTag';
 import { ArrowRight, BriefcaseBusiness, CalendarDays, ClipboardList, Sparkles, UserRound } from 'lucide-react';
 import { Badge, Button, Card, StatePanel } from '../../components/common/ui';
 import { useApp } from '../../context/AppContext';
@@ -305,7 +306,7 @@ export const StudentDashboard: React.FC = () => {
               {matches.slice(0, 3).map(({ opportunity, result }) => (
                 <article key={opportunity.id} className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
-                    <h3 className="font-bold text-slate-900">{opportunity.title}</h3>
+                    <h3 className="font-bold text-slate-900">{opportunity.title}<DemoTag show={opportunity.isDemoListing} /></h3>
                     <p className="mt-1 text-sm text-slate-600">{opportunity.company} · {opportunity.location}</p>
                     <p className="mt-1 truncate text-xs text-slate-500">{result.reasons[0]}</p>
                   </div>

@@ -27,6 +27,8 @@ CITY_CONFIG: dict[str, tuple[str, str, int]] = {
     "Singapore": ("Singapore", "Asia/Singapore", 8),
     "Riyadh": ("Saudi Arabia", "Asia/Riyadh", 3),
     "Dubai": ("United Arab Emirates", "Asia/Dubai", 4),
+    "Doha": ("Qatar", "Asia/Qatar", 3),
+    "Jakarta": ("Indonesia", "Asia/Jakarta", 7),
 }
 
 # Event listing platforms and local tech/talent bodies. The domain-restricted search runs
@@ -45,6 +47,8 @@ CITY_EVENT_DOMAINS: dict[str, tuple[str, ...]] = {
     "Singapore": ("sginnovate.com", "imda.gov.sg", "tech.gov.sg", "sgtech.org.sg", "myskillsfuture.gov.sg"),
     "Riyadh": ("sdaia.gov.sa", "mcit.gov.sa", "monshaat.gov.sa", "tuwaiq.edu.sa", "misk.org.sa"),
     "Dubai": ("dubaifuture.ae", "digitaldubai.ae", "ai.gov.ae", "in5.ae", "gitex.com"),
+    "Doha": ("qstp.org.qa", "mcit.gov.qa", "qf.org.qa", "qcri.org", "websummit.com"),
+    "Jakarta": ("komdigi.go.id", "dicoding.com", "dailysocial.id", "techinasia.com", "kalibrr.com"),
 }
 COURSE_DOMAINS: tuple[str, ...] = (
     "coursera.org", "edx.org", "learn.microsoft.com", "cloudskillsboost.google", "skillbuilder.aws",

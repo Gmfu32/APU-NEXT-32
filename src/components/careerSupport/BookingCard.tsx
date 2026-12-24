@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DemoTag } from '../common/DemoTag';
 import { CalendarClock, Check, FileText, MessageSquareText, MessagesSquare, Quote, X } from 'lucide-react';
 import { Button, Card } from '../common/ui';
 import { Avatar, DateTimeProposal, RequestTimeline, SelectField, SessionMeta, StatusBadge } from './SupportUi';
@@ -92,7 +93,7 @@ export const BookingCard: React.FC<{
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-bold text-slate-900">{titleFor(booking)}</h3>
-              <StatusBadge status={booking.status} />
+              <StatusBadge status={booking.status} /><DemoTag show={booking.isDemo} className="" />
             </div>
             <div className="mt-1.5"><SessionMeta booking={booking} /></div>
             {waitingLine(booking) && <p className="mt-1.5 text-xs font-semibold text-amber-700">{waitingLine(booking)}</p>}
