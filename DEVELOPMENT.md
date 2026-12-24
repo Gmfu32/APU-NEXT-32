@@ -47,6 +47,17 @@ Staff see every staff booking in the **Booking queue** tab and can confirm, offe
 
 `python scripts/seed_career_support_demo.py` (from `backend`) adds demo slots for the next 8 weekdays and three demo students to search for; add `--student you@example.com` for a demo request in your Received tab, and `--remove` to delete every demo record (their ids start with `demo-`).
 
+## Career Centre dashboard
+
+The Career Centre home page (**Dashboard**) shows live counts from `GET /api/v1/admin/dashboard/overview`, a read-only, staff-only endpoint that returns students, employers, listings, learning resources and Career Support bookings in one response. The browser applies the filters, so changing one updates every number at once, and the page refreshes itself every minute.
+
+- **Filters:** date range (records created in that period), programme, location (listing, company and resource locations), internship source (CareerJet, Exa, Employer, Career Centre), resource category (the four Learning Resources categories; guides and skills count as one) and home country. Clicking a country on the map, a location, a category or a programme also filters.
+- **Map:** an interactive world map (d3-geo with the bundled `world-atlas` 1:50m outlines, loaded only on this page). It shows how many students come from each country and never individual students. Students set **Home country** on My Profile; students who haven't are counted as "Not set".
+- **Students:** search by name, email, student ID or country, then click a student for their programme, strong matches (score 80+), applications, and CV review and mock interview requests.
+- **Download report (PDF):** builds an A4 PDF of the numbers, charts and map with the current filters listed at the top. The student list is left out of the report.
+
+`python scripts/seed_dashboard_demo.py` (from `backend`, after the API has started once) adds made-up students from several countries, companies, listings from each source, learning resources and bookings so the dashboard has something to show. `--remove` deletes them again; their ids start with `demo-dash-`.
+
 ## Career Guide requests
 
 The older Career Guide request API (`/career-guidance/requests`) and its stored records remain in the backend but are not used by the Career Support pages. Event interest is handled only on the student's Career Guide page; after the student completes the form, the supplied QR image is shown immediately and the event is not sent to or listed in the Career Centre portal. Configure Gmail SMTP with an App Password in `backend/.env`; never use or commit a normal account password.

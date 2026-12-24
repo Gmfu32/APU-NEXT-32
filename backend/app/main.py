@@ -33,6 +33,7 @@ from .programmes import PROGRAMMES, get_programme, infer_programme_id
 from . import assistant_service
 from . import learning_discovery
 from . import career_support
+from . import dashboard
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
@@ -3917,4 +3918,133 @@ def admin_dashboard_stats(account: Account = Depends(require_role("admin"))) -> 
             "students": int(student_count),
             "employers": int(employer_count),
             "vacancies": int(vacancies),
+        }
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.replace(microsecond=0).isoformat() + "Z" if value else None
+
+
+@app.get("/api/v1/admin/dashboard/overview")
+def admin_dashboard_overview(account: Account = Depends(require_role("admin"))) -> dict[str, Any]:
+    """Everything the Career Centre dashboard counts, filters and searches.
+
+    The browser applies the date, location, programme, source and category
+    filters, so one request feeds every number on the page. Read only.
+    """
+    with Session(engine) as db:
+        accounts = {item.id: item for item in db.scalars(select(Account)).all()}
+        students = db.scalars(select(Student)).all()
+        opportunity_rows = db.scalars(select(OpportunityRecord)).all()
+        opportunities = {item.id: item for item in opportunity_rows}
+        strong = db.scalars(select(Match).where(Match.score >= dashboard.STRONG_MATCH_SCORE)).all()
+        applications = db.scalars(select(StudentApplication)).all()
+        bookings = db.scalars(select(CareerSupportBooking)).all()
+        resources = db.scalars(select(LearningResource)).all()
+
+        matches_by_student: dict[str, list[dict[str, Any]]] = {}
+        for match in strong:
+            opportunity = opportunities.get(match.opportunity_id)
+            if not opportunity or opportunity.status != "Approved":
+                continue
+            matches_by_student.setdefault(match.student_id, []).append({
+                "opportunityId": opportunity.id,
+                "title": str(opportunity.data.get("title") or ""),
+                "company": str(opportunity.data.get("company") or ""),
+                "score": match.score,
+                "response": match.response,
+            })
+        applications_by_student: dict[str, int] = {}
+        for application in applications:
+            applications_by_student[application.student_id] = applications_by_student.get(application.student_id, 0) + 1
+
+        booking_rows = []
+        for booking in bookings:
+            booking_rows.append({
+                "id": booking.id,
+                "kind": booking.kind,
+                "provider": booking.provider,
+                "status": booking.status,
+                "stage": dashboard.booking_stage(booking.status),
+                "studentId": booking.requester_id,
+                "recipientId": booking.recipient_id,
+                "scheduledAt": _iso(booking.scheduled_at),
+                "createdAt": _iso(booking.created_at),
+                "interviewType": str((booking.data or {}).get("details", {}).get("interviewType") or ""),
+            })
+
+        student_rows = []
+        for student in students:
+            owner = accounts.get(student.id)
+            if owner and owner.role != "student":
+                continue
+            profile = student.data or {}
+            programme_id = str(profile.get("programmeId") or "") or infer_programme_id(str(profile.get("degree") or ""), str(profile.get("major") or "")) or ""
+            matches = sorted(matches_by_student.get(student.id, []), key=lambda item: -item["score"])
+            student_rows.append({
+                "id": student.id,
+                "name": owner.name if owner else str(profile.get("name") or "Student"),
+                "email": owner.email if owner else str(profile.get("email") or ""),
+                "programme": str(profile.get("degree") or ""),
+                "programmeId": programme_id,
+                "major": str(profile.get("major") or ""),
+                "yearOfStudy": str(profile.get("yearOfStudy") or ""),
+                "homeCountry": dashboard.home_country(profile),
+                "preferredLocations": [str(item) for item in (profile.get("preferredLocations") or [])][:6],
+                "skills": [str(item) for item in (profile.get("skills") or [])][:12],
+                "hasCv": bool(student.cv_file_name or profile.get("cvFileName")),
+                "openToMatches": profile.get("openToMatches") is not False,
+                "createdAt": _iso(owner.created_at if owner else student.updated_at),
+                "matches": matches[:20],
+                "matchCount": len(matches),
+                "applicationCount": applications_by_student.get(student.id, 0),
+            })
+
+        employer_rows = [
+            {
+                "id": item.id,
+                "name": str((item.employer_profile or {}).get("companyName") or item.name),
+                "status": item.approval_status,
+                "location": dashboard.location_label((item.employer_profile or {}).get("location")),
+                "createdAt": _iso(item.created_at),
+            }
+            for item in accounts.values() if item.role == "employer"
+        ]
+
+        opportunity_rows_out = [
+            {
+                "id": item.id,
+                "title": str(item.data.get("title") or ""),
+                "company": str(item.data.get("company") or ""),
+                "status": item.status,
+                "source": dashboard.opportunity_source(item.data),
+                "location": dashboard.location_label(item.data.get("location")),
+                "programmes": [str(value) for value in (item.data.get("eligibleMajors") or [])][:8],
+                "createdAt": _iso(item.created_at),
+            }
+            for item in opportunity_rows
+        ]
+
+        resource_rows = [
+            {
+                "id": item.id,
+                "title": str(item.data.get("title") or ""),
+                "category": str(item.data.get("category") or ""),
+                "group": dashboard.resource_group(item.data.get("category")),
+                "status": item.status,
+                "locations": [str(value) for value in (item.data.get("locations") or [])],
+                "programmes": [str(value) for value in (item.data.get("programmes") or [])],
+                "createdAt": _iso(item.created_at),
+            }
+            for item in resources
+        ]
+
+        return {
+            "generatedAt": _iso(datetime.utcnow()),
+            "programmes": [{"id": item["id"], "name": item["name"]} for item in PROGRAMMES],
+            "students": student_rows,
+            "employers": employer_rows,
+            "opportunities": opportunity_rows_out,
+            "resources": resource_rows,
+            "bookings": booking_rows,
         }

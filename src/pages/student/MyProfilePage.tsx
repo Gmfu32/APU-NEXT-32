@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { COUNTRY_NAMES } from '../../constants/countries';
 import {
   Award,
   Briefcase,
@@ -458,6 +459,14 @@ export const MyProfilePage: React.FC = () => {
                     value={draft.yearOfStudy}
                     onChange={(e) => setDraft({ ...draft, yearOfStudy: e.target.value })}
                   />
+                  <div>
+                    <label htmlFor="home-country" className="block text-xs font-semibold text-slate-700 mb-1">Home country</label>
+                    <select id="home-country" value={draft.homeCountry || ''} onChange={(e) => setDraft({ ...draft, homeCountry: e.target.value })} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white">
+                      <option value="">Prefer not to say</option>
+                      {COUNTRY_NAMES.map((country) => <option key={country} value={country}>{country}</option>)}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500">Career Centre staff can see it on your profile. Their map shows only how many students come from each country.</p>
+                  </div>
                   <div className="flex items-center gap-2 pt-6">
                     <input id="open-to-matches" type="checkbox" checked={draft.openToMatches !== false} onChange={(e) => setDraft({ ...draft, openToMatches: e.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600" />
                     <label htmlFor="open-to-matches" className="text-xs font-semibold text-slate-700">Include my profile in opportunity matching</label>
